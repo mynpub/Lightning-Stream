@@ -303,6 +303,8 @@ ul.changes li { overflow-wrap: anywhere; }
 .glow { background: none; }
 .brand { font-weight: 600; letter-spacing: -0.01em; }
 .brand svg { width: 26px; height: 26px; border-radius: 0; }
+.brand .ls-b { fill: var(--fg); } .brand .ls-l { stroke: var(--bg); }
+.card.primary { border-color: color-mix(in srgb, var(--accent) 55%, var(--card-edge)); box-shadow: var(--shadow); }
 button, a.button-link, a.button-link.primary { border-radius: 8px; }
 button, a.button-link.primary { background: var(--cta); box-shadow: none; }
 button:hover { filter: none; background: color-mix(in srgb, var(--cta) 88%, var(--bg)); }
