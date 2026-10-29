@@ -33,7 +33,10 @@ pub const VT_JS: &str = include_str!("../assets/vt.js");
 /// The app's mark: the header logo and the page icon.
 pub const MARK_SVG: &str = include_str!("../assets/mark.svg");
 /// The theme's fonts, served from the box itself (never fetched from elsewhere): name and bytes.
-pub static FONTS: &[(&str, &[u8])] = &[];
+pub static FONTS: &[(&str, &[u8])] = &[
+    ("inter-var.woff2", include_bytes!("../assets/fonts/inter-var.woff2")),
+    ("jetbrains-mono-var.woff2", include_bytes!("../assets/fonts/jetbrains-mono-var.woff2")),
+];
 
 /// A theme font by its file name.
 pub fn font(name: &str) -> Option<&'static [u8]> {
