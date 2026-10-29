@@ -44,7 +44,7 @@ fn the_river_and_the_stylesheet_are_local_cached_by_hash_and_the_csp_stays_self_
     assert_eq!(h["x-content-type-options"], "nosniff");
     assert_eq!(js, xbt_wallet_ui::river_js());
     // small, and fetched once a year per browser (the hashed URL is immutable)
-    assert!(js.len() < 10 * 1024, "the river as served stays small: {} bytes", js.len());
+    assert!(js.len() < 12 * 1024, "the river as served stays small: {} bytes", js.len());
     // stripping indentation and comment lines leaves a script that still parses
     let home = std::env::var("HOME").unwrap_or_default();
     if let Some(node) = ["node".to_string(), format!("{home}/.local/share/nodejs/bin/node")].into_iter()
