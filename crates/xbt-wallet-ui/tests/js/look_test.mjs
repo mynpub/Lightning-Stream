@@ -113,7 +113,7 @@ try {
   // the app store's gallery (XBT_UI_GALLERY=dir): five 1100x900 shots in the dark scheme
   if (process.env.XBT_UI_GALLERY) {
     const dir = process.env.XBT_UI_GALLERY; mkdirSync(dir, { recursive: true });
-    const gal = [["1", "/"], ["2", "/browse"], ["3", PLAY], ["4", "/sell"], ["5", "/policy"]];
+    const gal = [["1", "/"], ["2", "/browse"], ["3", "/service?seller=" + encodeURIComponent("https://media.example") + "&name=" + encodeURIComponent("Creative Commons films")], ["4", "/sell"], ["5", "/policy"]];
     await scheme("dark"); await size(1100, 900);
     for (const [n, path] of gal) {
       await go(BASE + path); await sleep(600);
