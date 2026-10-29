@@ -222,7 +222,6 @@ pub fn page_head(title: &str, nav: &Nav, flash: Option<(bool, String)>, body: &s
             asset_version(crate::UI_JS), asset_version(crate::river_js()))
 }
 
-/// The app's mark in the header: a lightning river, the app icon at header size.
 /// The app's mark in the header and as the page icon: assets/mark.svg, one theme's logo.
 const MARK: &str = crate::MARK_SVG;
 
