@@ -550,8 +550,9 @@ mod tests {
             commit: commit(rental, &pk(taker), &pk(2)), hashtaker: pk(taker), paid_slices: paid, paid_msat: paid * 12_000, work: (paid as u128) << 47,
             receipts_hash: receipts_hash(&receipts(paid), paid), ended_at: ended,
         };
-        let s = Summary { hashmaker: pk(2), rentals: vec![served(1, "r1", 3, 3_700), served(3, "r2", 2, 7_399), served(1, "r3", 1, 50_061)] };
-        let ev = s.event(&maker, 200_100).unwrap();
+        // times no total could contain by chance
+        let s = Summary { hashmaker: pk(2), rentals: vec![served(1, "r1", 3, 3_700_013), served(3, "r2", 2, 7_399_031), served(1, "r3", 1, 50_061_047)] };
+        let ev = s.event(&maker, 90_000_100).unwrap();
         // no renter's key in any form, no rental's commitment, receipts or time, in the content or the tags
         let all = format!("{} {:?} {}", ev.content, ev.tags, ev.created_at);
         for r in &s.rentals {
@@ -563,7 +564,7 @@ mod tests {
         for word in ["hashtaker", "commit", "endedAt", "receipts"] {
             assert!(!ev.content.contains(word), "{word}: {}", ev.content);
         }
-        assert_eq!(ev.created_at, 198_000, "dated to the hour");
+        assert_eq!(ev.created_at, 90_000_000, "dated to the hour");
         // counts and totals, read back from the listing's key only
         let t = Totals::read_event(&ev, &maker.public_hex()).unwrap();
         assert_eq!(t, Totals { hashmaker: pk(2), rentals: 3, paid_slices: 6, paid_msat: 72_000, work: 6 << 47 });
