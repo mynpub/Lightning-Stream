@@ -372,7 +372,12 @@ fn handle(r: &Arc<Mutex<R>>, candidates: &[String], method: &str, path: &str, bo
 /// is starting or after, answers what the first did and starts no second rental, so no second start fee is paid.
 /// A request that started nothing leaves its mark free, to be tried again.
 fn rent_once(r: &Arc<Mutex<R>>, b: &Value) -> (u16, Value) {
-    let Some(once) = b["once"].as_str().filter(|o| !o.is_empty() && o.len() <= 128).map(str::to_string) else { return rent(r, b) };
+    once(r, b, || rent(r, b))
+}
+
+/// [`rent_once`] with what starts the rental given: `start` runs at most once for a mark at a time.
+fn once(r: &Mutex<R>, b: &Value, start: impl FnOnce() -> (u16, Value)) -> (u16, Value) {
+    let Some(once) = b["once"].as_str().filter(|o| !o.is_empty() && o.len() <= 128).map(str::to_string) else { return start() };
     let t0 = Instant::now();
     loop {
         let mut g = lock(r);
@@ -389,7 +394,7 @@ fn rent_once(r: &Arc<Mutex<R>>, b: &Value) -> (u16, Value) {
         drop(g);
         std::thread::sleep(Duration::from_millis(50));
     }
-    let answer = rent(r, b);
+    let answer = start();
     let mut g = lock(r);
     if answer.0 == 200 {
         g.onces.insert(once, (Instant::now(), Some(answer.clone())));
@@ -700,12 +705,22 @@ mod tests {
 
     /// The renter's service, its DATUM Gateway a stand-in pool, the listing already read from the relays.
     fn renter(listing: Hashrate) -> Arc<Mutex<R>> {
+        let r = bare();
+        {
+            let mut g = lock(&r);
+            g.datum = pool();
+            g.offers = Some((Instant::now(), vec![(listing, "ev".into())]));
+        }
+        r
+    }
+
+    fn bare() -> Arc<Mutex<R>> {
         Arc::new(Mutex::new(R {
             shown: None,
             onces: HashMap::new(),
             failed_first: BTreeMap::new(),
             key: noise::fresh_key(),
-            datum: pool(),
+            datum: String::new(),
             user: "rented".into(),
             gateway_api: None,
             allow_unblinded: true,
@@ -714,7 +729,7 @@ mod tests {
             task: "hashrate".into(),
             expect_node: None,
             state: None,
-            offers: Some((Instant::now(), vec![(listing, "ev".into())])),
+            offers: None,
             authors: HashMap::new(),
             history: None,
             rentals: BTreeMap::new(),
@@ -722,6 +737,38 @@ mod tests {
             iroh_off: true,
             iroh_relays: None,
         }))
+    }
+
+    /// A Rent sent again while the first is still starting waits for it and starts nothing; one that started
+    /// nothing leaves its mark free; one with no mark is never held back.
+    #[test]
+    fn a_rent_still_starting_is_not_started_again() {
+        use std::sync::atomic::AtomicUsize;
+        let r = bare();
+        let starts = AtomicUsize::new(0);
+        let start = |code: u16| {
+            starts.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            (code, json!({"rental": "r1"}))
+        };
+        let b = json!({"once": "m1"});
+        let answers: Vec<(u16, Value)> = std::thread::scope(|s| {
+            let x: Vec<_> = (0..3).map(|_| s.spawn(|| once(&r, &b, || start(200)))).collect();
+            x.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "three at once, one started");
+        assert!(answers.iter().all(|a| *a == (200, json!({"rental": "r1"}))), "{answers:?}");
+        assert_eq!(once(&r, &b, || start(200)).0, 200);
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "and once more after");
+        // a start that failed frees its mark for a retry
+        let f = json!({"once": "m2"});
+        assert_eq!(once(&r, &f, || start(400)).0, 400);
+        assert_eq!(once(&r, &f, || start(200)).0, 200);
+        assert_eq!(starts.load(Ordering::SeqCst), 3);
+        // no mark: each is its own request
+        once(&r, &json!({}), || start(200));
+        once(&r, &json!({}), || start(200));
+        assert_eq!(starts.load(Ordering::SeqCst), 5);
     }
 
     /// The same Rent sent twice (a double click, a browser sending the form again, two at once): one
