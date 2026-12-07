@@ -1,5 +1,5 @@
 {
-  description = "datum-node-image with Lightning Stream beside its node (a variant built from the image's flake)";
+  description = "datum-node-image with Lightning Fork and Lightning Stream beside its node (a variant built from the image's flake)";
 
   inputs = {
     # The image this variant extends, at a signed release tag.
@@ -18,9 +18,18 @@
       system = "x86_64-linux";
       host = datum-node-image.nixosConfigurations.blake2b-vps-image.extendModules {
         modules = [
+          # The Lightning node the app pays from and is paid to, wired to the image's node.
+          "${lightning-stream}/nix/lightning-fork/module.nix"
+          "${lightning-stream}/nix/lightning-fork/datum-node-image.nix"
+          (
+            { pkgs, lib, ... }:
+            {
+              services.lightning-fork.package = lib.mkDefault (
+                pkgs.callPackage "${lightning-stream}/nix/lightning-fork/package.nix" { }
+              );
+            }
+          )
           "${lightning-stream}/nix/stream/module.nix"
-          # The Lightning node goes here once nix/lightning-fork has a module; until then the
-          # app's start waits for a tls.cert at services.lightning-stream.lightning.tlsCert.
           { services.lightning-stream.enable = true; }
         ];
       };
