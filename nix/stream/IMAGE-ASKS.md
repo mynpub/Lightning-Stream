@@ -39,3 +39,11 @@ supported, and give owners one place to find their plugins.
 
 7. **Plugin status on the status page.** Whether each plugin's service is running (a systemd unit name
    per plugin in item 3), so an owner can see "starting" during the first day's sync.
+
+8. **Plain words on the status page before setup is finished.** A browser pass on a fresh box showed
+   "Gateway · stopped (inactive)" and "Pool connection unknown" on `/status`. An owner who knows
+   nothing reads that as a fault. Something like "Mining gateway: not started yet (it starts when the
+   node has caught up)" would say what is true.
+
+9. **Links must carry the real ports.** The gates and the plugin apps build links with ports 443 and
+   8443. That is right on a real box; it only matters for testing through a remapped tunnel.
