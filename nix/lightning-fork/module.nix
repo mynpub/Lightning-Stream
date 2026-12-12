@@ -396,7 +396,10 @@ in
             "--wallet-unlock-password-file=%d/wallet-password"
             "--wallet-unlock-allow-create"
           ];
-          Restart = "on-failure";
+          # "always", not "on-failure": when its health check loses the chain backend (a busy small box
+          # whose Knots node answers late), lnd shuts itself down cleanly with exit 0, and "on-failure"
+          # then leaves it off for good (seen on a 4 GB box, 2026-12-09).
+          Restart = "always";
           RestartSec = 30;
           TimeoutStopSec = 120;
           LimitNOFILE = 65536;
