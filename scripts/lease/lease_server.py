@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Inbound capacity for a new host, sold by a node that has the coins: a channel back, for a fee.
+
+A box funded by one deposit can pay but cannot be paid: all the money of its one channel is on its own
+side. A node that sells capacity (the default peer, "Genesis") runs this beside its lnd. A host's app
+asks for a quote, pays the fee, and gets a channel opened to it.
+
+    POST /lease/quote   {"node": "<the host's node key, 66 hex>"}
+        200 {"invoice", "payment_hash", "fee_sats", "size_sats", "expires"}
+        403 the host has no channel to this node (it must have funded one first)
+        409 the host already has a lease, or a quote that is still open
+        429 no room today (the total or the day's cap is reached)
+    GET  /lease/status?hash=<payment hash>
+        200 {"state": "waiting" | "opening" | "open" | "cancelled", "funding_txid"?, "reason"?}
+    GET  /lease/terms    200 {"fee_sats", "size_sats"}
+
+The fee is a HOLD invoice: the host's payment is held by this node, not taken. Once it is held, the
+channel is opened; only when lnd has accepted the open is the payment settled. If the open fails, or a cap
+was reached meanwhile, the payment is cancelled and the host pays nothing. An unpaid quote is cancelled
+when it expires.
+
+Caps (the owner's): TOTAL_SATS of leased channels open at once, PER_DAY new leases a UTC day, one per
+host. A host must already have a channel to this node, so a lease cannot be bought for a stranger's node.
+
+Serve it on loopback and put it behind the shop's gateway as a free route (`/lease/`): nothing is charged
+there; the fee is the invoice. No secret is in this file's arguments: the macaroon and the certificate are
+files, and the preimages of open quotes are kept in the state file (mode 0600) until they are used.
+
+    lease_server.py --lnd https://127.0.0.1:8080 --macaroon admin.macaroon --tls-cert tls.cert \\
+        --state /var/lib/lease/leases.json [--listen 127.0.0.1:29880]
+        [--size-sats 500000] [--fee-sats 5000] [--total-sats 5000000] [--per-day 2]
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+QUOTE_S = 900  # how long a quote may be paid
+MAX_OPEN_QUOTES = 20  # unpaid quotes at once: a free page must not fill the node with invoices
+NODE_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
+HASH = re.compile(r"^[0-9a-f]{64}$")
+
+
+class Refused(Exception):
+    def __init__(self, status, error, reason):
+        super().__init__(reason)
+        self.status, self.error, self.reason = status, error, reason
+
+
+class Lnd:
+    """The few calls of lnd's REST API a lease needs."""
+
+    def __init__(self, base, macaroon_path, tls_cert):
+        self.base = base.rstrip("/")
+        with open(macaroon_path, "rb") as f:
+            self.macaroon = f.read().hex()
+        self.ctx = ssl.create_default_context(cafile=tls_cert) if tls_cert else None
+
+    def call(self, method, path, body=None, timeout=60):
+        req = urllib.request.Request(self.base + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Grpc-Metadata-macaroon": self.macaroon, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ctx) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")[:300]
+            try:
+                text = json.loads(text).get("message", text)
+            except ValueError:
+                pass
+            raise RuntimeError(f"lnd {e.code}: {text}") from None
+
+    @staticmethod
+    def b64(hex_str):
+        return base64.b64encode(bytes.fromhex(hex_str)).decode()
+
+    @staticmethod
+    def b64url(hex_str):
+        return base64.urlsafe_b64encode(bytes.fromhex(hex_str)).decode()
+
+    def channels_with(self, node):
+        """Channels with `node`, open and still opening: (channel point, opened by us, capacity)."""
+        out = []
+        for c in self.call("GET", "/v1/channels?peer=" + urllib.parse.quote(self.b64url(node))).get("channels", []):
+            out.append((c.get("channel_point", ""), bool(c.get("initiator")), int(c.get("capacity", 0))))
+        for p in self.call("GET", "/v1/channels/pending").get("pending_open_channels", []):
+            c = p.get("channel", {})
+            if c.get("remote_node_pub") == node:
+                out.append((c.get("channel_point", ""), c.get("initiator") == "INITIATOR_LOCAL", int(c.get("capacity", 0))))
+        return out
+
+    def live_points(self):
+        pts = {c.get("channel_point", "") for c in self.call("GET", "/v1/channels").get("channels", [])}
+        pts |= {p.get("channel", {}).get("channel_point", "") for p in self.call("GET", "/v1/channels/pending").get("pending_open_channels", [])}
+        return pts
+
+    def add_hold_invoice(self, payment_hash, sats, memo, expiry):
+        r = self.call("POST", "/v2/invoices/hodl", {"hash": self.b64(payment_hash), "value": str(sats), "memo": memo, "expiry": str(expiry)})
+        return r["payment_request"]
+
+    def invoice_state(self, payment_hash):
+        return self.call("GET", "/v2/invoices/lookup?payment_hash=" + urllib.parse.quote(self.b64url(payment_hash))).get("state", "")
+
+    def settle(self, preimage):
+        self.call("POST", "/v2/invoices/settle", {"preimage": self.b64(preimage)})
+
+    def cancel(self, payment_hash):
+        self.call("POST", "/v2/invoices/cancel", {"payment_hash": self.b64(payment_hash)})
+
+    def open_channel(self, node, sats):
+        """One private channel of `sats` to `node`; the channel point once lnd has accepted the open."""
+        r = self.call("POST", "/v1/channels", {"node_pubkey": self.b64(node), "local_funding_amount": str(sats), "private": True}, timeout=120)
+        txid = bytes(reversed(base64.b64decode(r["funding_txid_bytes"]))).hex() if r.get("funding_txid_bytes") else r.get("funding_txid_str", "")
+        return f"{txid}:{int(r.get('output_index', 0))}"
+
+
+class Leases:
+    """The quotes and leases, kept in one file; every change is written before it is relied on."""
+
+    def __init__(self, lnd, path, size, fee, total, per_day, now=time.time):
+        self.lnd, self.path, self.size, self.fee, self.total, self.per_day, self.now = lnd, path, size, fee, total, per_day, now
+        self.lock = threading.Lock()
+        self.rows = []
+        if os.path.exists(path):
+            with open(path) as f:
+                self.rows = json.load(f)["leases"]
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"leases": self.rows}, f, indent=1)
+        os.replace(tmp, self.path)
+
+    def day(self, ts):
+        return int(ts) // 86400
+
+    def open_leases(self):
+        """Leases whose channel still exists (open or opening): what the total cap counts."""
+        live = self.lnd.live_points()
+        return [r for r in self.rows if r["state"] == "open" and r.get("channel_point") in live]
+
+    def room(self, node):
+        """Raises `Refused` when a lease to `node` would pass a cap; counts quotes being opened too."""
+        opening = [r for r in self.rows if r["state"] == "opening"]
+        held = self.open_leases() + opening
+        if any(r["node"] == node for r in held):
+            raise Refused(409, "already", "this node already has a lease from here")
+        if (len(held) + 1) * self.size > self.total:
+            raise Refused(429, "cap", "no room for another lease now")
+        today = self.day(self.now())
+        if sum(1 for r in self.rows if r["state"] in ("open", "opening") and self.day(r.get("opened", r["ts"])) == today) >= self.per_day:
+            raise Refused(429, "cap_day", "no room for another lease today: try again tomorrow")
+
+    def quote(self, node):
+        node = str(node).strip().lower()
+        if not NODE_KEY.match(node):
+            raise Refused(400, "node", "node must be a node key: 66 hex characters")
+        with self.lock:
+            now = self.now()
+            if any(r["node"] == node and r["state"] == "waiting" and r["expires"] > now for r in self.rows):
+                raise Refused(409, "quoted", "a quote for this node is still open: pay it, or wait for it to expire")
+            if sum(1 for r in self.rows if r["state"] == "waiting") >= MAX_OPEN_QUOTES:
+                raise Refused(429, "busy", "too many open quotes: try again in a few minutes")
+            # a host that funded a channel here first: no lease for a stranger's node
+            if not any(not ours for _, ours, _ in self.lnd.channels_with(node)):
+                raise Refused(403, "no_channel", "this node has no channel to here yet: open one first (Add money)")
+            self.room(node)
+            preimage = os.urandom(32).hex()
+            payment_hash = hashlib.sha256(bytes.fromhex(preimage)).hexdigest()
+            invoice = self.lnd.add_hold_invoice(payment_hash, self.fee, f"Inbound capacity: a {self.size} sat channel to {node[:12]}", QUOTE_S)
+            row = {"node": node, "payment_hash": payment_hash, "preimage": preimage, "invoice": invoice, "state": "waiting", "ts": int(now),
+                   "expires": int(now) + QUOTE_S}
+            self.rows.append(row)
+            self.save()
+            return {"invoice": invoice, "payment_hash": payment_hash, "fee_sats": self.fee, "size_sats": self.size, "expires": row["expires"]}
+
+    def status(self, payment_hash):
+        with self.lock:
+            for r in self.rows:
+                if r["payment_hash"] == payment_hash:
+                    out = {"state": r["state"]}
+                    for k in ("channel_point", "reason"):
+                        if r.get(k):
+                            out[k] = r[k]
+                    if r.get("channel_point"):
+                        out["funding_txid"] = r["channel_point"].split(":")[0]
+                    return out
+        raise Refused(404, "unknown", "no such quote")
+
+    def cancel(self, r, reason):
+        try:
+            self.lnd.cancel(r["payment_hash"])
+        except RuntimeError as e:
+            # still held: it stays "waiting" and is tried again, so a payment is never left held without an answer
+            r["reason"] = f"cancel failed: {e}"[:200]
+            self.save()
+            return
+        r.update(state="cancelled", reason=reason[:200])
+        r.pop("preimage", None)
+        self.save()
+
+    def step(self):
+        """One round over the open quotes: a paid one gets its channel and is settled; an expired or refused one is cancelled."""
+        with self.lock:
+            now = self.now()
+            for r in [r for r in self.rows if r["state"] in ("waiting", "opening")]:
+                try:
+                    state = self.lnd.invoice_state(r["payment_hash"])
+                except RuntimeError as e:
+                    print(f"lease: {r['payment_hash'][:12]} lookup failed: {e}", file=sys.stderr)
+                    continue
+                if r["state"] == "opening":
+                    # a crash between the open and the settle: the channel is there, so the payment is taken
+                    if r.get("channel_point"):
+                        self.finish(r)
+                    else:
+                        self.cancel(r, "the open was interrupted before the node accepted it")
+                    continue
+                if state == "CANCELED" or (state == "OPEN" and now > r["expires"]):
+                    self.cancel(r, "not paid in time")
+                elif state == "ACCEPTED":
+                    self.open_for(r)
+        # old rows that hold nothing go after a month
+        with self.lock:
+            keep = [r for r in self.rows if r["state"] in ("waiting", "opening", "open") or r["ts"] > self.now() - 30 * 86400]
+            if len(keep) != len(self.rows):
+                self.rows = keep
+                self.save()
+
+    def open_for(self, r):
+        try:
+            self.room(r["node"])
+        except Refused as e:
+            return self.cancel(r, e.reason)
+        # written before the open: a crash here leaves "opening" with no channel, which is cancelled
+        r.update(state="opening", opened=int(self.now()))
+        self.save()
+        try:
+            r["channel_point"] = self.lnd.open_channel(r["node"], self.size)
+        except RuntimeError as e:
+            r["state"] = "waiting"
+            return self.cancel(r, f"the channel could not be opened: {e}")
+        self.save()
+        self.finish(r)
+
+    def finish(self, r):
+        try:
+            self.lnd.settle(r["preimage"])
+        except RuntimeError as e:
+            # the channel is open and the fee is still held: tried again next round
+            print(f"lease: {r['payment_hash'][:12]} settle failed: {e}", file=sys.stderr)
+            self.save()
+            return
+        r["state"] = "open"
+        r.pop("preimage", None)
+        self.save()
+        print(f"lease: opened {r['channel_point']} to {r['node'][:12]}, fee settled")
+
+
+def handler_for(leases):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def answer(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def run(self, f):
+            try:
+                self.answer(200, f())
+            except Refused as e:
+                self.answer(e.status, {"error": e.error, "reason": e.reason})
+            except (RuntimeError, OSError, ValueError, KeyError) as e:
+                print(f"lease: {self.path}: {e}", file=sys.stderr)
+                self.answer(503, {"error": "unavailable", "reason": "the lease service cannot reach its node just now: try again in a minute"})
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            if u.path == "/lease/terms":
+                return self.answer(200, {"fee_sats": leases.fee, "size_sats": leases.size})
+            if u.path == "/lease/status":
+                h = urllib.parse.parse_qs(u.query).get("hash", [""])[0].lower()
+                if not HASH.match(h):
+                    return self.answer(400, {"error": "hash", "reason": "hash must be a payment hash: 64 hex characters"})
+                return self.run(lambda: leases.status(h))
+            self.answer(404, {"error": "not_found", "reason": "no such page"})
+
+        def do_POST(self):
+            if urllib.parse.urlparse(self.path).path != "/lease/quote":
+                return self.answer(404, {"error": "not_found", "reason": "no such page"})
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 4096:
+                return self.answer(413, {"error": "too_large", "reason": "the request is too large"})
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                return self.answer(400, {"error": "json", "reason": "the request is not JSON"})
+            self.run(lambda: leases.quote(body.get("node", "") if isinstance(body, dict) else ""))
+
+    return H
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--lnd", required=True)
+    ap.add_argument("--macaroon", required=True)
+    ap.add_argument("--tls-cert")
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--listen", default="127.0.0.1:29880")
+    ap.add_argument("--size-sats", type=int, default=500_000)
+    ap.add_argument("--fee-sats", type=int, default=5_000)
+    ap.add_argument("--total-sats", type=int, default=5_000_000)
+    ap.add_argument("--per-day", type=int, default=2)
+    a = ap.parse_args()
+    leases = Leases(Lnd(a.lnd, a.macaroon, a.tls_cert), a.state, a.size_sats, a.fee_sats, a.total_sats, a.per_day)
+    host, port = a.listen.rsplit(":", 1)
+    srv = ThreadingHTTPServer((host, int(port)), handler_for(leases))
+
+    def loop():
+        while True:
+            try:
+                leases.step()
+            except Exception as e:  # the loop never ends on one bad round
+                print(f"lease: round failed: {e}", file=sys.stderr)
+            time.sleep(3)
+
+    threading.Thread(target=loop, daemon=True).start()
+    print(f"lease: serving on {a.listen}: {a.size_sats} sat channels for {a.fee_sats} sats, at most {a.total_sats} sats open and {a.per_day} a day", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
