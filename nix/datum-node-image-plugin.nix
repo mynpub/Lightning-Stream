@@ -21,6 +21,9 @@
     pull = lib.mkDefault true;
     # the image's plugin loader comes with the setup page's /api/session (204 or 401)
     web.sessionCheckPath = lib.mkDefault "/api/session";
+    # sellers' own pages over HTTPS on their ports, behind the setup page's login (the pinned images take
+    # XBT_UI_APP_BIND_PORTS)
+    web.sellerPages = lib.mkDefault true;
   };
 
   services.tor = {
