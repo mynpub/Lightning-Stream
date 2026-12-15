@@ -43,6 +43,7 @@
 //! | `XBT_UI_APP_PORTS` | | ports (comma-separated) a seller's own web page is served on, one origin each, when the owner opens it inside the app (docs/SELLER-APPS.md); empty: off. The browser must reach them on the same host as this page |
 //! | `XBT_UI_PLATFORM_LOGIN` | | the host name of the platform's own login proxy (Umbrel: `<app id>_app_proxy_1`). A request from that peer is the owner's, already logged in by the platform: no app password is asked. Every other peer still needs the password. Set it only where no other app can take that name on the network: umbrelOS 2.0 runs no app-proxy container, so the Umbrel package leaves it unset |
 //! | `XBT_UI_SEED_PAGE` / `XBT_UI_SEED_HINT` | | where this box shows the Lightning wallet's 24 recovery words: a page (a path on the app's address, or an https address) linked from Add money, or words saying where the owner finds them. Add money opens once the owner has ticked that they are written down |
+//! | `XBT_UI_APP_BIND_PORTS` | | local ports (comma-separated, in the order of `XBT_UI_APP_PORTS`) the app listens on for a seller's pages where a proxy in front holds the public ones: the links and each page's origin keep the public port |
 //! | `XBT_UI_PROXY_LOGIN_TOKEN_FILE` | | a file with a secret (32 characters or more) that only the box's login proxy and the app read. The proxy sends it as `X-XBT-Proxy-Login` on every request its own login let through, replacing any such header from the browser; such a request is the owner's, with no app password (a node image). Another program on the box cannot read the file, so it cannot pass as the owner |
 //! | `XBT_UI_BEHIND_BOX_LOGIN` | | `1` where every request to the app has passed the box's own login first (the node image's proxy): Keys then offers to reset a lost approval key, which takes effect after a day |
 //! | `XBT_UI_ENROLL_CODE_FILE` | | the signer's one-time enrolment code, where the signer writes a copy for the UI (`B2_ENROLL_CODE_COPY`): the setup page fills it in, so the owner reads no log |
@@ -121,6 +122,10 @@ pub struct Config {
     pub connector: String,
     /// The ports sellers' own web pages are served on, one origin each (`XBT_UI_APP_PORTS`).
     pub app_ports: Vec<u16>,
+    /// `XBT_UI_APP_BIND_PORTS`: the local ports the app listens on for those pages, in the same order, where a
+    /// proxy holds the public ones (a node image: its login page serves `app_ports` and passes them on). Empty,
+    /// or shorter: the app listens on the public port itself.
+    pub app_bind_ports: Vec<u16>,
     /// `XBT_UI_RELAY_LINK_S`: how long a link for the buyer's own player lives.
     pub relay_ttl: Duration,
     /// `XBT_UI_LINKS_BIND`: the player links' own listener ([`crate::server::spawn`]), when set.
@@ -453,6 +458,7 @@ impl Config {
             connector: env("XBT_UI_CONNECTOR").unwrap_or_else(|| "http://127.0.0.1:8480".into()),
             app_ports: env("XBT_UI_APP_PORTS").map(|v| v.split(',').filter_map(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0).take(16).collect())
                 .unwrap_or_default(),
+            app_bind_ports: env("XBT_UI_APP_BIND_PORTS").map(|v| v.split(',').filter_map(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0).take(16).collect()).unwrap_or_default(),
             relay_ttl: Duration::from_secs(secs("XBT_UI_RELAY_LINK_S", 6 * 3600).clamp(60, 7 * 86_400)),
             links_bind: env("XBT_UI_LINKS_BIND"),
             links_url: env("XBT_UI_LINKS_URL").filter(|u| u.starts_with("http://") || u.starts_with("https://")),
@@ -556,7 +562,7 @@ impl Config {
                cmp_status_url: None, mcp_urls: vec![], mcp_token_file: PathBuf::from("/nonexistent/mcp-http-token"), threads: 4,
                read_cache: Duration::ZERO, role: Role::Wallet,
                ln: LnSetup::default(), gw: GatewaySetup { state_dir: "/data/gateway".into(), port: 8402, ..Default::default() },
-               services_file: None, sell: false, connector: "http://127.0.0.1:8480".into(), app_ports: vec![],
+               services_file: None, sell: false, connector: "http://127.0.0.1:8480".into(), app_ports: vec![], app_bind_ports: vec![],
                relay_ttl: Duration::from_secs(6 * 3600), links_bind: None, links_url: None,
                files: FilesSetup { dir: files_dir, bind: "127.0.0.1:0".into(), choice: files_choice, ..Default::default() },
                nwc_sock: None, nostr_relays: vec![], stream_relay: crate::relaynet::DEFAULT_RELAY.to_string(), prefetch: false, relay_dir: None, relay_status: None,
