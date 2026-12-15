@@ -61,10 +61,12 @@ let
           "on the server, run: sudo systemctl restart lightning-stream";
       XBT_UI_RELAY_START_HINT = "set services.lightning-stream.relay.enable = true in the NixOS configuration and switch";
     }
-    # A seller's own page opens on ports of its own (33521-33524), which stay on loopback: through the
-    # browser page they cannot be reached, so the app does not offer them ("empty: off").
+    # A seller's own page opens on ports of its own (33521-33524), one origin each.
     // lib.optionalAttrs web.enable {
-      XBT_UI_APP_PORTS = "";
+      # With web.sellerPages, nginx serves them over HTTPS on ports.apps (behind the same login) and the
+      # app listens on ports.appsLocal instead; the app's links use ports.apps. Off: no seller pages.
+      XBT_UI_APP_PORTS = lib.optionalString web.sellerPages (lib.concatMapStringsSep "," toString cfg.ports.apps);
+      XBT_UI_APP_BIND_PORTS = lib.optionalString web.sellerPages (lib.concatMapStringsSep "," toString cfg.ports.appsLocal);
       # every request reaches the app (on loopback) through nginx, which asks for the setup page's login
       # first: Keys may then reset a lost approval key, after a day (an app older than that ignores it)
       XBT_UI_BEHIND_BOX_LOGIN = "1";
@@ -212,31 +214,7 @@ let
         auth_request /_box/check;
         error_page 401 = @ls_login;
 
-        location = /_box/check {
-          internal;
-          auth_request off;
-          # /api/session answers 204 or 401 (no redirect); an older setup page has none, so the
-          # default asks an authenticated page instead: 200 with a valid session, a redirect to its
-          # login without one (made a 401 below)
-          proxy_pass https://127.0.0.1:${toString wizardPort}${web.sessionCheckPath};
-          proxy_method GET;
-          proxy_pass_request_body off;
-          proxy_set_header Content-Length "";
-          proxy_set_header Host 127.0.0.1;
-          # only the setup page's session cookie, nothing of the app's
-          proxy_set_header Cookie "session=$cookie_session";
-          proxy_ssl_verify on;
-          proxy_ssl_trusted_certificate ${webCred}/tls.crt;
-          proxy_ssl_name blake2b-node;
-          proxy_intercept_errors on;
-          error_page 301 302 303 307 308 = @ls_denied;
-          proxy_cache ls_auth;
-          proxy_cache_key $cookie_session;
-          proxy_cache_valid 200 204 30s;
-          proxy_no_cache $ls_no_session;
-          proxy_cache_bypass $ls_no_session;
-          proxy_ignore_headers Cache-Control Expires Set-Cookie;
-        }
+        ${boxCheck}
         location @ls_denied { auth_request off; return 401; }
         location @ls_login {
           auth_request off;
@@ -270,8 +248,72 @@ let
           include ${proxyToApp};
         }
       }
+      ${lib.optionalString web.sellerPages sellerServers}
     }
   '';
+
+  # Every server asks the setup page about the browser's session first (its answer cached 30 s).
+  boxCheck = ''
+    location = /_box/check {
+      internal;
+      auth_request off;
+      # /api/session answers 204 or 401 (no redirect); an older setup page has none, so the
+      # default asks an authenticated page instead: 200 with a valid session, a redirect to its
+      # login without one (made a 401 below)
+      proxy_pass https://127.0.0.1:${toString wizardPort}${web.sessionCheckPath};
+      proxy_method GET;
+      proxy_pass_request_body off;
+      proxy_set_header Content-Length "";
+      proxy_set_header Host 127.0.0.1;
+      # only the setup page's session cookie, nothing of the app's
+      proxy_set_header Cookie "session=$cookie_session";
+      proxy_ssl_verify on;
+      proxy_ssl_trusted_certificate ${webCred}/tls.crt;
+      proxy_ssl_name blake2b-node;
+      proxy_intercept_errors on;
+      error_page 301 302 303 307 308 = @ls_denied;
+      proxy_cache ls_auth;
+      proxy_cache_key $cookie_session;
+      proxy_cache_valid 200 204 30s;
+      proxy_no_cache $ls_no_session;
+      proxy_cache_bypass $ls_no_session;
+      proxy_ignore_headers Cache-Control Expires Set-Cookie;
+    }
+  '';
+
+  # A seller's page: its own HTTPS port (ports.apps), one origin each, behind the same login; the app
+  # serves it on loopback at the matching ports.appsLocal. No login page here: it opens in the app's
+  # frame, from a browser already in.
+  sellerServers = lib.concatStrings (
+    lib.zipListsWith (pub: local: ''
+      server {
+        listen ${toString pub} ssl;
+        ${lib.optionalString config.networking.enableIPv6 "listen [::]:${toString pub} ssl;"}
+        ssl_certificate ${webCred}/tls.crt;
+        ssl_certificate_key ${webCred}/tls.key;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        error_page 497 =301 https://$host:$server_port$request_uri;
+        if ($host !~ "^[a-z0-9._:\[\]-]+$") { return 400; }
+        auth_request /_box/check;
+        ${boxCheck}
+        location @ls_denied { auth_request off; return 401; }
+        location / {
+          proxy_pass http://127.0.0.1:${toString local};
+          proxy_http_version 1.1;
+          proxy_set_header Host $http_host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_set_header X-Forwarded-Host $http_host;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection $ls_connection;
+          # the app keeps only this port's own cookies for the seller (seller_app.rs own_cookies)
+          include ${webRun}/proxy-login.conf;
+          proxy_buffering off;
+          proxy_read_timeout 300s;
+          client_max_body_size 64m;
+        }
+      }
+    '') cfg.ports.apps cfg.ports.appsLocal
+  );
 
   proxyToApp = pkgs.writeText "lightning-stream-web-proxy.conf" ''
     proxy_pass http://127.0.0.1:${toString cfg.ports.ui};
@@ -523,6 +565,7 @@ let
       33540 # the AI endpoint (fixed in the compose file)
     ]
     ++ cfg.ports.apps
+    ++ lib.optionals (web.enable && web.sellerPages) cfg.ports.appsLocal
     ++ lib.optionals cfg.hashmaker.enable [
       23340
       23341
@@ -605,6 +648,11 @@ in
         type = types.str;
         default = "/var/lib/node-wizard";
         description = "Where the setup page keeps tls.crt and tls.key (read as systemd credentials, not copied to disk).";
+      };
+      sellerPages = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Serve sellers' own pages (opened inside the app) over HTTPS on ports.apps, behind the setup page's login. Needs an app that takes XBT_UI_APP_BIND_PORTS: an older one would bind ports.apps itself and clash with nginx.";
       };
       sessionCheckPath = mkOption {
         type = types.str;
@@ -767,6 +815,16 @@ in
           33524
         ];
       };
+      appsLocal = mkOption {
+        type = types.listOf types.port;
+        default = [
+          33531
+          33532
+          33533
+          33534
+        ];
+        description = "With web.sellerPages: where the app serves sellers' pages on loopback, one for each of ports.apps (same order), which nginx then serves over HTTPS.";
+      };
       hashtakerControl = mkOption {
         type = types.port;
         default = 23343;
@@ -835,6 +893,10 @@ in
       }
       {
         # the page is only ever served behind the setup page's login; without it, use an SSH tunnel
+        assertion = !web.sellerPages || lib.length cfg.ports.apps == lib.length cfg.ports.appsLocal;
+        message = "services.lightning-stream: ports.appsLocal needs one port for each of ports.apps.";
+      }
+      {
         assertion = !web.enable || hasWizard;
         message = "services.lightning-stream: web.enable needs services.node-wizard (its login guards the page).";
       }
@@ -863,6 +925,7 @@ in
 
     networking.firewall.allowedTCPPorts =
       lib.optional (web.enable && web.openFirewall) web.port
+      ++ lib.optionals (web.enable && web.openFirewall && web.sellerPages) cfg.ports.apps
       ++ lib.optional (cfg.hashmaker.enable && cfg.hashmaker.openFirewall) 23340;
 
     systemd.services.lightning-stream-ui-password = mkIf (cfg.ui.passwordFile == null) {
@@ -978,7 +1041,10 @@ in
       ++ nodeUnits
       ++ lightningUnits
       ++ lib.optional rpcGenerated "lightning-stream-rpcauth.service"
-      ++ lib.optional (cfg.ui.passwordFile == null) "lightning-stream-ui-password.service";
+      ++ lib.optional (cfg.ui.passwordFile == null) "lightning-stream-ui-password.service"
+      # nginx holds ports.apps first: an app too old for XBT_UI_APP_BIND_PORTS then leaves them out
+      # (logged) instead of taking them from nginx
+      ++ lib.optional (web.enable && web.sellerPages) "${webUnit}.service";
       restartTriggers = [
         composeFile
         override
