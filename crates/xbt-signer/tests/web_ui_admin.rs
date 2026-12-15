@@ -107,7 +107,8 @@ fn a_policy_change_needs_the_human_key_is_validated_like_the_engine_and_applies_
     pol["human_pubkey"] = "00".repeat(32).into();
     let (prep, set) = sign_policy(&rig, pol.clone());
     assert!(prep["text"].as_str().unwrap().contains(&hex::encode(human().verifying_key().to_bytes())));
-    assert!(prep["diff"].as_array().unwrap().iter().any(|d| d["key"] == "anchor_interval_s" && d["restart"] == true));
+    // the sealing interval takes effect with the signature: no restart (a real box asked for one)
+    assert!(prep["diff"].as_array().unwrap().iter().any(|d| d["key"] == "anchor_interval_s" && d["restart"] == false));
     // a bad signature, a tampered text, an expired one
     let mut bad = set.clone();
     bad["signature"] = sign_human(b"something else").into();
@@ -117,7 +118,8 @@ fn a_policy_change_needs_the_human_key_is_validated_like_the_engine_and_applies_
     assert_eq!(rig.call("policy_set", bad)["rule"], "human_sig");
     let r = rig.call("policy_set", set.clone());
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(r["pending_restart"], json!(["anchor_interval_s"]));
+    assert_eq!(r["pending_restart"], json!([]));
+    assert_eq!(rig.s.anchor.interval_s(), 7.0);
     // live: 1,000 sats no longer needs a human; the hot cap moved
     let q = rig.call("quote_payment", json!({"to": PROVIDER, "amount_xbt": 0.00001}));
     assert_eq!(q["verdict"], "allow", "{q}");

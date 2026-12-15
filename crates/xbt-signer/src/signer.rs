@@ -460,6 +460,7 @@ impl Signer {
     }
 
     pub(crate) fn set_config_live(&self, c: PolicyConfig) {
+        self.anchor.set_interval(c.anchor_interval_s as f64);
         *self.config.write().unwrap_or_else(|p| p.into_inner()) = c;
     }
 

@@ -79,13 +79,24 @@ struct AnchorerState {
 pub struct Anchorer {
     audit: Arc<SigAudit>,
     client: Option<AnchorClient>,
-    pub interval_s: f64,
+    /// Seconds between anchors, as f64 bits: a signed policy change sets it at once ([`Anchorer::set_interval`]).
+    interval_bits: std::sync::atomic::AtomicU64,
     st: Mutex<AnchorerState>,
 }
 
 impl Anchorer {
     pub fn new(audit: Arc<SigAudit>, client: Option<AnchorClient>, interval_s: f64) -> Self {
-        Self { audit, client, interval_s, st: Mutex::new(AnchorerState { last: json!({}), last_error: String::new(), last_at: 0.0 }) }
+        Self { audit, client, interval_bits: std::sync::atomic::AtomicU64::new(interval_s.to_bits()), st: Mutex::new(AnchorerState { last: json!({}), last_error: String::new(), last_at: 0.0 }) }
+    }
+
+    /// Seconds between anchors now.
+    pub fn interval_s(&self) -> f64 {
+        f64::from_bits(self.interval_bits.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// A new interval, in force from the next check (a signed policy change, no restart).
+    pub fn set_interval(&self, interval_s: f64) {
+        self.interval_bits.store(interval_s.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn enabled(&self) -> bool {
@@ -156,7 +167,8 @@ impl Anchorer {
 
     pub fn due(&self) -> bool {
         let last_at = self.st.lock().map(|s| s.last_at).unwrap_or(0.0);
-        self.enabled() && self.interval_s > 0.0 && now_f64() - last_at >= self.interval_s
+        let every = self.interval_s();
+        self.enabled() && every > 0.0 && now_f64() - last_at >= every
     }
 
     pub fn last_error(&self) -> String {
@@ -167,7 +179,7 @@ impl Anchorer {
         let n = self.audit.raw_lines().len();
         let st = self.st.lock().map(|s| (s.last.clone(), s.last_error.clone())).unwrap_or((json!({}), String::new()));
         let anchored_n = py_int(st.0.get("n")).unwrap_or(0).max(0) as usize;
-        json!({"enabled": self.enabled(), "interval_s": self.interval_s,
+        json!({"enabled": self.enabled(), "interval_s": self.interval_s(),
                "anchored_n": st.0.get("n").cloned().unwrap_or(Value::Null),
                "anchored_head": st.0.get("head").cloned().unwrap_or(Value::Null),
                "anchored_at": st.0.get("ts").cloned().unwrap_or(Value::Null), "log_lines": n,

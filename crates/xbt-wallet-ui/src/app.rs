@@ -105,7 +105,7 @@ pub(crate) const INT_KEYS: [(&str, &str, &str); 13] = [
     ("velocity_max", "At most this many payments…", "velocity"),
     ("velocity_window_s", "…in this many seconds", "velocity"),
     ("hot_balance_cap_sats", "Most this box may hold for agents (sats; 0 means no limit)", "hot"),
-    ("anchor_interval_s", "How often the records are sealed (seconds; after a restart)", "anchor"),
+    ("anchor_interval_s", "How often the records are sealed (seconds)", "anchor"),
     ("treasury_csv", "Treasury delay (blocks; not used by this signer)", "anchor"),
 ];
 

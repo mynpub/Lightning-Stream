@@ -492,17 +492,21 @@ fn the_policy_editor_shows_the_signer_s_errors_and_applies_a_signed_change_live(
     let r = br.post("/policy-apply", &[("csrf", &csrf), ("text", &text), ("prev_sha256", &sha), ("expiry", &exp), ("signature", &sig(&m))]);
     assert_eq!(br.flash_after(&r), "Policy applied; it is in force now.");
     assert_eq!(bx.rig.s.config().human_threshold_sats, 5000);
-    // JSON mode, with a restart-only key
+    // JSON mode, with a restart-only key; the sealing interval beside it takes effect at once (a real box asked for a restart)
     let cur = bx.rig.call("policy_get", json!({}));
     let mut p = cur["policy"].clone();
     p["anchor_interval_s"] = 30.into();
+    p["treasury_csv"] = (cur["policy"]["treasury_csv"].as_i64().unwrap_or(144) + 1).into();
     let prev = br.post("/policy", &[("csrf", &csrf), ("mode", "json"), ("json", &p.to_string())]).body;
     assert!(prev.contains("after restart"));
     let (text, sha, exp) = (field(&prev, "text"), field(&prev, "prev_sha256"), field(&prev, "expiry"));
     let r = br.post("/policy-apply", &[("csrf", &csrf), ("text", &text), ("prev_sha256", &sha), ("expiry", &exp),
                                         ("signature", &sig(&policy_message(&sha, exp.parse().unwrap(), &text)))]);
-    assert!(br.flash_after(&r).contains("waits for the app to restart (How often the records are sealed)"), "{}", br.flash_after(&r));
-    assert!(br.get("/policy").body.contains("waiting for the app to restart: How often the records are sealed"));
+    let said = br.flash_after(&r);
+    assert!(said.contains("waits for the app to restart (Treasury delay") && !said.contains("sealed"), "{said}");
+    let page = br.get("/policy").body;
+    assert!(page.contains("waiting for the app to restart: Treasury delay") && !page.contains("restart: How often the records are sealed"), "{page}");
+    assert_eq!(bx.rig.s.anchor.interval_s(), 30.0);
     assert!(br.post("/policy", &[("csrf", &csrf), ("mode", "json"), ("json", "{nope")]).body.contains("policy.json: key must be a string"));
     // the template
     assert!(br.get("/policy?template=starter").body.contains("name=\"f_max_per_tx_sats\" value=\"100000\""));

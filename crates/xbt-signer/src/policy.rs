@@ -269,7 +269,7 @@ pub const CHANNEL_KEYS: [&str; 7] = ["channel_expiry_blocks", "refund_enabled", 
     "close_fee_max_sats", "channel_rail"];
 
 /// Fields a running signer reads only at start: a `policy_set` records them and they apply on the next start.
-pub const RESTART_KEYS: [&str; 5] = ["anchor_interval_s", "anchor_required", "regtest_mine", "treasury_csv", "forward"];
+pub const RESTART_KEYS: [&str; 4] = ["anchor_required", "regtest_mine", "treasury_csv", "forward"];
 
 /// AGP-039: the checks a new policy.json must pass before a signer accepts it (the web UI's editor
 /// shows exactly these). `errors` refuse it: the engine's own parse errors first (`PolicyConfig::from_value`),
