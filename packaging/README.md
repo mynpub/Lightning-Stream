@@ -81,10 +81,10 @@ the key that signs the package, so it is never committed).
 
 ## Images
 
-The images the wallet and gateway packages run are published on GitHub's container registry, as public packages of the
-`awokenlazarus` account, for linux/amd64, linux/arm64 and linux/arm/v7:
+The images the wallet and gateway packages run are published on the project's own container registry (Forgejo, at
+`git.lazarus-xbt.xyz`), as public packages of the `awokenlazarus` organisation, pullable without signing in, for linux/amd64, linux/arm64 and linux/arm/v7:
 
-    ghcr.io/awokenlazarus/<image>:<version>-<commit>@sha256:<index digest>
+    git.lazarus-xbt.xyz/awokenlazarus/<image>:<version>-<commit>@sha256:<index digest>
     <image>: xbt-init, xbt-signer, xbt-anchor-witness, xbt-wallet-mcp, xbt-wallet-ui, xbt-gateway,
              lightning-stream, xbt-hashlink
 
@@ -100,7 +100,7 @@ BLAKE2b Companion never installs.
 Check what a reference serves, without pulling it:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/awokenlazarus/xbt-signer:0.1.0-686f46b4060a
+docker buildx imagetools inspect git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-3a5490f4ddc4
 ```
 
 `Digest:` is the index digest, which must equal the one in `images.lock`, and the manifest list names the
