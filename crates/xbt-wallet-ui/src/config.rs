@@ -42,6 +42,7 @@
 //! | `XBT_UI_CONNECTOR` | `http://127.0.0.1:8480` | the connector a seller's web app opens through (`<connector>/visits`). That is also the connector's default listen address, and the UI's own default bind: on one machine set one of the two ports. |
 //! | `XBT_UI_APP_PORTS` | | ports (comma-separated) a seller's own web page is served on, one origin each, when the owner opens it inside the app (docs/SELLER-APPS.md); empty: off. The browser must reach them on the same host as this page |
 //! | `XBT_UI_PLATFORM_LOGIN` | | the host name of the platform's own login proxy (Umbrel: `<app id>_app_proxy_1`). A request from that peer is the owner's, already logged in by the platform: no app password is asked. Every other peer still needs the password. Set it only where no other app can take that name on the network: umbrelOS 2.0 runs no app-proxy container, so the Umbrel package leaves it unset |
+//! | `XBT_UI_PROXY_LOGIN_TOKEN_FILE` | | a file with a secret (32 characters or more) that only the box's login proxy and the app read. The proxy sends it as `X-XBT-Proxy-Login` on every request its own login let through, replacing any such header from the browser; such a request is the owner's, with no app password (a node image). Another program on the box cannot read the file, so it cannot pass as the owner |
 //! | `XBT_UI_BEHIND_BOX_LOGIN` | | `1` where every request to the app has passed the box's own login first (the node image's proxy): Keys then offers to reset a lost approval key, which takes effect after a day |
 //! | `XBT_UI_ENROLL_CODE_FILE` | | the signer's one-time enrolment code, where the signer writes a copy for the UI (`B2_ENROLL_CODE_COPY`): the setup page fills it in, so the owner reads no log |
 //! | `XBT_UI_SETUP_CODE_HINT` | | where the owner finds the first run's setup code on this platform (Umbrel: Troubleshoot; StartOS: the action), said on the first page instead of the general words |
@@ -156,6 +157,9 @@ pub struct Config {
     pub platform_login: Option<String>,
     /// `XBT_UI_ENROLL_CODE_FILE`: the signer's enrolment code, for the setup page.
     pub enroll_code_file: Option<PathBuf>,
+    /// `XBT_UI_PROXY_LOGIN_TOKEN_FILE`: a secret only the box's login proxy and the app can read. A request that
+    /// carries it (`X-XBT-Proxy-Login`) has passed the box's own login: it is the owner's, with no app password.
+    pub proxy_login_token_file: Option<PathBuf>,
     /// `XBT_UI_BEHIND_BOX_LOGIN=1`: every request to the app has passed the box's own login first (a node image
     /// whose proxy asks for it). Only then can a lost approval key be reset from the browser (after a day's wait).
     pub behind_box_login: bool,
@@ -471,6 +475,7 @@ impl Config {
             funding_peer: env("XBT_UI_FUNDING_PEER").and_then(|v| funding_peer(&v)),
             platform_login: env("XBT_UI_PLATFORM_LOGIN").filter(|h| h.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))),
             enroll_code_file: env("XBT_UI_ENROLL_CODE_FILE").map(PathBuf::from),
+            proxy_login_token_file: env("XBT_UI_PROXY_LOGIN_TOKEN_FILE").map(PathBuf::from),
             behind_box_login: env("XBT_UI_BEHIND_BOX_LOGIN").is_some_and(|v| v.trim() == "1"),
             restart_hint: env("XBT_UI_RESTART_HINT").map(|h| h.chars().take(300).collect()).unwrap_or_else(|| RESTART_HINT.into()),
             setup_code_hint: env("XBT_UI_SETUP_CODE_HINT").map(|h| h.chars().take(300).collect()),
@@ -546,7 +551,7 @@ impl Config {
                relay_ttl: Duration::from_secs(6 * 3600), links_bind: None, links_url: None,
                files: FilesSetup { dir: files_dir, bind: "127.0.0.1:0".into(), choice: files_choice, ..Default::default() },
                nwc_sock: None, nostr_relays: vec![], stream_relay: crate::relaynet::DEFAULT_RELAY.to_string(), prefetch: false, relay_dir: None, relay_status: None,
-               relay_unavailable: None, relay_start_hint: None, suggested_sellers: vec![], funding_peer: None, platform_login: None, enroll_code_file: None, behind_box_login: false,
+               relay_unavailable: None, relay_start_hint: None, suggested_sellers: vec![], funding_peer: None, platform_login: None, enroll_code_file: None, behind_box_login: false, proxy_login_token_file: None,
                restart_hint: RESTART_HINT.into(), setup_code_hint: None, local_services: vec![],
                ai: AiSetup { endpoint: None, sellers: PathBuf::from("/nonexistent/ai/sellers.json"), credentials: PathBuf::from("/nonexistent/ai/credentials.json"),
                              state: PathBuf::from("/nonexistent/ai/state.json") },

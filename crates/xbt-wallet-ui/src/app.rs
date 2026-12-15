@@ -39,6 +39,9 @@ pub(crate) mod vpn_page;
 pub const COOKIE: &str = "xbtui";
 /// How long a signed form stays valid.
 pub const SIGN_WINDOW_S: i64 = 600;
+/// The header the box's login proxy sends its secret in, and the shortest secret taken.
+pub const PROXY_LOGIN_HEADER: &str = "x-xbt-proxy-login";
+pub const PROXY_LOGIN_MIN: usize = 32;
 /// How long Add money's one approval waits for the deposit (the signer takes at most 7 days).
 pub const ORDER_DAYS: i64 = 7;
 
@@ -432,7 +435,23 @@ impl App {
 
     /// Whether the request came through the platform's login proxy (the owner, logged in by the box).
     pub(crate) fn platform_owner(&self, req: &Req) -> bool {
-        self.platform.as_ref().is_some_and(|p| p.is_proxy(&req.peer))
+        self.platform.as_ref().is_some_and(|p| p.is_proxy(&req.peer)) || self.proxy_login(req)
+    }
+
+    /// The request carries the secret the box's login proxy shares with the app (`XBT_UI_PROXY_LOGIN_TOKEN_FILE`):
+    /// it passed the box's own login. The file is read when asked (the box may write it after the app starts).
+    fn proxy_login(&self, req: &Req) -> bool {
+        let Some(path) = &self.cfg.proxy_login_token_file else { return false };
+        let given = req.header(PROXY_LOGIN_HEADER).trim();
+        if given.len() < PROXY_LOGIN_MIN {
+            return false;
+        }
+        std::fs::read_to_string(path).is_ok_and(|t| t.trim().len() >= PROXY_LOGIN_MIN && crate::ct_eq(t.trim().as_bytes(), given.as_bytes()))
+    }
+
+    /// The box's own login is in front of the app: by its proxy's secret, or said so by the box.
+    pub(crate) fn behind_box_login(&self) -> bool {
+        self.cfg.behind_box_login || self.cfg.proxy_login_token_file.is_some()
     }
 
     fn peer_allowed(&self, peer: &str) -> bool {
@@ -1012,7 +1031,7 @@ impl App {
 
     /// Keys: a lost approval key, reset after a day (only where every request has passed the box's own login).
     fn key_reset_section(&self, ctx: &Ctx, human: &str) -> String {
-        if human.is_empty() || !self.cfg.behind_box_login || !self.pin_status()["key_reset"].is_null() {
+        if human.is_empty() || !self.behind_box_login() || !self.pin_status()["key_reset"].is_null() {
             return String::new();
         }
         format!("<section class=\"card\" id=\"lost-key\"><h2>Lost your approval key or PIN?</h2>\
@@ -1194,7 +1213,7 @@ impl App {
             "/policy-apply" => self.policy_apply(ctx, f),
             "/api/pin-sign" => self.api_pin_sign(f),
             "/pin-set" => self.pin_set_post(ctx, f),
-            "/approval-reset" if self.cfg.behind_box_login && g("sure") == "1" => back("./keys", self.call("approval_reset_ask", json!({"gate": self.pin_gate()})),
+            "/approval-reset" if self.behind_box_login() && g("sure") == "1" => back("./keys", self.call("approval_reset_ask", json!({"gate": self.pin_gate()})),
                 &|_| "Reset asked: it takes effect in one day. Every page shows it, with a Cancel.".into()),
             "/approval-reset-cancel" => back("./", self.call("approval_reset_cancel", json!({"gate": self.pin_gate()})),
                 &|_| "Reset cancelled. Your approval key approves again.".into()),
@@ -2467,10 +2486,10 @@ impl App {
             b.push_str(&format!("<form method=\"post\" action=\"./pin-change\">{}<label>Current PIN<input name=\"pin\" type=\"password\" inputmode=\"numeric\" autocomplete=\"current-password\" required></label>\
                 {}<button>Change the PIN</button></form><p class=\"hint\">{}</p>",
                 Self::csrf_input(ctx), pins.replace("PIN (4", "New PIN (4").replace("PIN again", "New PIN again"),
-                if self.cfg.behind_box_login { "Forgot it? Ask for a reset below (Lost your approval key or PIN?)." }
+                if self.behind_box_login() { "Forgot it? Ask for a reset below (Lost your approval key or PIN?)." }
                 else { "Forgot it? On the box, stop the app and run xbt-signer pin-reset; the next start lets you set a new PIN." }));
         } else if st["reset_needed"] == true {
-            b.push_str(if self.cfg.behind_box_login { "<p class=\"flash bad\">Too many wrong PINs: ask for a reset below (Lost your approval key or PIN?).</p>" }
+            b.push_str(if self.behind_box_login() { "<p class=\"flash bad\">Too many wrong PINs: ask for a reset below (Lost your approval key or PIN?).</p>" }
                        else { "<p class=\"flash bad\">Too many wrong PINs: on the box, stop the app and run xbt-signer pin-reset.</p>" });
         } else if human.is_empty() {
             b.push_str("<p>Instead of a key in this browser, choose a PIN: the box keeps the approval key, sealed, and uses it only \
@@ -2688,7 +2707,7 @@ impl App {
         let total = done.len();
         let mut b = format!("<p class=\"lead\">Setup: {n} of {total} done. The app is safe to leave running after each step: nothing is paid until your rules allow it.</p>\
                              <p class=\"small\"><span class=\"pill good\">Password</span> {}</p><ol class=\"steps\">",
-                            if self.platform.is_some() { "Not needed: you opened the app from your box's dashboard, which already asked who you are." }
+                            if self.platform.is_some() || self.cfg.proxy_login_token_file.is_some() { "Not needed: you opened the app from your box's dashboard, which already asked who you are." }
                             else { "Set. You are logged out after 15 minutes without use." });
         let pin_form = if human.is_empty() { self.pin_first_form(ctx, "setup") } else { None };
         let key_body = if let (true, Some(pin)) = (human.is_empty() && self.simple(), &pin_form) {

@@ -3823,6 +3823,33 @@ fn the_boxs_login_proxy_needs_no_app_password_and_other_peers_still_do() {
     assert!(br.cookie.is_empty(), "no session for a peer that is not the proxy");
 }
 
+/// A node image: the box's login proxy shows the app a secret only the two of them read. A request with it is
+/// the owner's, with no app password and no first-run code; one without it, or with another, still needs them.
+#[test]
+fn the_proxys_secret_is_the_owner_and_a_request_without_it_is_not() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let token = tempfile::NamedTempFile::new().unwrap();
+    let secret = "5f".repeat(32);
+    std::fs::write(token.path(), format!("{secret}\n")).unwrap();
+    let path = token.path().to_path_buf();
+    let b = start(json!({}), false, move |c| c.proxy_login_token_file = Some(path));
+    let mut br = B::new(&b.base);
+    let r = br.send("GET", "/wallet?x=1", None, &[("X-XBT-Proxy-Login", &secret)]);
+    assert_eq!((r.status, r.location()), (303, "./wallet?x=1"), "{}", r.body);
+    assert!(!br.cookie.is_empty(), "a session is made at once");
+    let page = br.send("GET", "/keys", None, &[("X-XBT-Proxy-Login", &secret)]);
+    assert!(page.status == 200 && page.body.contains("id=\"lost-key\""), "the box's login is in front: a lost key can be reset: {}", page.body);
+    for bad in ["", "short", &"5e".repeat(32)] {
+        let mut other = B::new(&b.base);
+        let r = other.send("GET", "/wallet", None, &[("X-XBT-Proxy-Login", bad)]);
+        assert!(r.status != 200 && other.cookie.is_empty(), "{bad:?}: {} {}", r.status, r.body);
+    }
+    // an empty or missing secret file lets nobody in
+    std::fs::write(token.path(), "").unwrap();
+    let mut other = B::new(&b.base);
+    assert!(other.send("GET", "/wallet", None, &[("X-XBT-Proxy-Login", "")]).status != 200 && other.cookie.is_empty());
+}
+
 /// The box hands the setup page the signer's one-time code: the owner types nothing from a log.
 #[test]
 fn the_enrolment_code_the_box_gives_is_filled_in() {
