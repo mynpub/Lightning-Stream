@@ -3,11 +3,10 @@
 From HANDS-OFF.md (the node image, an owner with no terminal). Most important first. None of these is
 made here; the module works without them.
 
-1. **Publish and pin a release that has Add money and the open key.** `packaging/images.lock` pins
-   0.2.19 (2026-11-09). The Add money page (`crates/xbt-wallet-ui/src/app.rs`, `add_money_page`,
-   2026-11-10), the open key made by `node-keys` on a new install (`crates/xbt-wallet-ui/src/node_keys.rs`,
-   2026-11-10) and "Open your connection" (2026-11-11) are newer. Without them the first channel needs
-   `lncli` in a terminal. Then run `packaging/pin_images.py`; the module reads the pins from there.
+1. ~~**Publish and pin a release that has Add money and the open key.**~~ Done 2026-12-15: the images are
+   built from 3a5490f4ddc4 (Add money, the open key, "Open your connection") and published to the
+   project's registry, `git.lazarus-xbt.xyz/awokenlazarus/<image>`, public and pulled without signing in;
+   `packaging/images.lock` pins their digests, so the module pulls them on a fresh box.
 
 2. **A login by a secret the proxy holds, for one login.** `XBT_UI_PLATFORM_LOGIN` trusts a peer
    address; on Linux every service uses the host's network, so that peer would be every program on the

@@ -64,7 +64,7 @@ pkgs.testers.runNixOSTest {
     machine.fail(f"grep -rlF '{rpc}' /nix/store/*lightning-stream* 2>/dev/null")
 
     # no network: the pull fails, the unit says so and retries; no container runs
-    machine.wait_until_succeeds("journalctl -u lightning-stream | grep -Eqi 'pull|ghcr.io|dial|lookup'", timeout=300)
+    machine.wait_until_succeeds("journalctl -u lightning-stream | grep -Eqi 'pull|git.lazarus-xbt.xyz|dial|lookup'", timeout=300)
     machine.fail("systemctl is-active lightning-stream")
     machine.succeed("test -z \"$(docker ps -q)\"")
 

@@ -14,10 +14,11 @@
 
   services.lightning-fork.package = lib.mkDefault (pkgs.callPackage ./lightning-fork/package.nix { });
 
-  # The images are loaded on the box beforehand (the plugin does not pull them).
+  # The images come from the project's registry by the digests packaging/images.lock pins: pulled at each
+  # start, a no-op once they are on the box. A box that has them loaded already can set pull = false.
   services.lightning-stream = {
     enable = lib.mkDefault true;
-    pull = lib.mkDefault false;
+    pull = lib.mkDefault true;
   };
 
   services.tor = {
