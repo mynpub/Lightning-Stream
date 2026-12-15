@@ -6635,6 +6635,49 @@ fn with_the_open_key_add_money_moves_the_deposit_and_opens_the_connection() {
     assert!(done.contains("your connection is opening") && !done.contains("data-sign=\"channel\""), "{done}");
 }
 
+/// One approval on Add money, before anything is sent: the box then finds the deposit, moves it and opens the
+/// connection by itself, and the page and the Wallet say how far it has got. The step-by-step way stays, folded.
+///
+/// FAILS before: three clicks and two approvals, at two times the owner had to come back for.
+#[test]
+fn one_approval_on_add_money_and_the_box_does_the_rest() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    env_for(dir.path());
+    let chain = FakeChain::new("regtest", 6_720);
+    let root = root_with(dir.path(), &runbook_policy(json!({})));
+    let s = xbt_signer::signer::Signer::new(&root, xbt_signer::signer::SignerOptions { node: Some(chain.clone()), ln_open: Some(Arc::new(OpenNode)), ..Default::default() }).unwrap();
+    let peer = format!("02{}", "ab".repeat(32));
+    let peer_cfg = peer.clone();
+    let bx = start_on(Rig { dir, root, chain, s, witness: None }, move |c| c.funding_peer = Some((peer_cfg, "203.0.113.7:9735".into())));
+    let mut br = logged_in(&bx);
+    let st = bx.rig.call("deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    let page = br.get("/add-money").body;
+    let form = &page[page.find("data-sign=\"order\"").expect("the one approval")..];
+    let exp: i64 = field(form, "expiry").parse().unwrap();
+    assert_eq!((field(form, "to"), field(form, "peer"), field(form, "host")), (NODE_ADDR.to_string(), peer.clone(), "203.0.113.7:9735".to_string()));
+    assert!(page.contains("Or check and approve each step yourself") && page.find("id=\"funding-order\"") < page.find("2. Wait for it to arrive"), "{page}");
+    let r = br.act("/add-money", "/funding-order", &[("to", NODE_ADDR), ("peer", &peer), ("host", "203.0.113.7:9735"), ("expiry", &exp.to_string()),
+        ("signature", &sig(&xbt_wallet_ui::msg::funding_order(&addr, NODE_ADDR, &peer, "203.0.113.7:9735", exp)))]);
+    assert!(br.flash_after(&r).contains("You can close this page"), "{}", r.body);
+    let waiting = br.get("/add-money").body;
+    assert!(waiting.contains("Waiting for your deposit") && !waiting.contains("data-sign=") && waiting.contains("./funding-order-cancel"), "{waiting}");
+    assert!(br.get("/wallet").body.contains("id=\"funding-progress\""), "said on the Wallet too");
+    // the deposit arrives; the watcher moves it, then opens the connection
+    bx.rig.chain.credit(&hex::encode([0x91; 32]), 0, 260_000, &script, true);
+    bx.rig.chain.mine(1);
+    assert!(bx.rig.s.funding_order_step_for_test().is_some());
+    let moved = br.get("/add-money").body;
+    assert!(moved.contains("are on their way to your Lightning node") && moved.contains("259,"), "{moved}");
+    bx.rig.chain.mine(1);
+    let a = bx.rig.s.funding_order_step_for_test().expect("the connection opens");
+    assert_eq!(a["funding_order"]["opened"].as_str(), Some("ee".repeat(32).as_str()), "{a}");
+    let done = br.get("/add-money").body;
+    assert!(done.contains("your connection is opening") && !done.contains("id=\"funding-progress\""), "{done}");
+    assert!(!br.get("/wallet").body.contains("id=\"funding-progress\""));
+}
+
 /// The open key the box bakes is the open key the signer takes.
 #[test]
 fn the_open_key_baked_is_the_one_the_signer_takes() {

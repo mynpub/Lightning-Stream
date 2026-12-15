@@ -39,6 +39,8 @@ pub(crate) mod vpn_page;
 pub const COOKIE: &str = "xbtui";
 /// How long a signed form stays valid.
 pub const SIGN_WINDOW_S: i64 = 600;
+/// How long Add money's one approval waits for the deposit (the signer takes at most 7 days).
+pub const ORDER_DAYS: i64 = 7;
 
 pub struct App {
     pub cfg: Config,
@@ -733,6 +735,21 @@ impl App {
             <p class=\"small\">Send at least {} sats: a little goes to network fees, and the rest becomes your balance. The address belongs to this box. Why not straight to your node? Coins that pass through this address can be proven to be \
             XBT's alone, which the app requires before it pays through a channel.</p></section>",
             esc(&addr), crate::html::group3(MIN_DEPOSIT_SATS as u64));
+        // with the open key, one approval and the box does the rest by itself: find the deposit, move it, open the connection
+        let funding = self.call("funding_status", json!({})).unwrap_or(Value::Null);
+        let auto = funding["open_key"] == true;
+        let order = &funding["order"];
+        let ordered = order.is_object() && order["state"] != "done";
+        let waiting_step = funding["forwards"].as_array().is_some_and(|f| f.iter().any(|x| x.get("channel").is_none()));
+        if ordered {
+            b.push_str(&self.funding_progress_html(ctx, order, true));
+            return self.page("Add money", ctx, b);
+        }
+        let by_hand = auto && !waiting_step && !self.human_pub().is_empty();
+        if by_hand {
+            b.push_str(&self.funding_order_form(ctx, &addr));
+            b.push_str(&format!("<details{}><summary>Or check and approve each step yourself</summary>", if check { " open" } else { "" }));
+        }
         b.push_str("<section class=\"card\"><h2>2. Wait for it to arrive</h2>");
         let found = int(st.get("confirmed_sats"));
         if !check {
@@ -749,8 +766,6 @@ impl App {
         }
         b.push_str("<p><a class=\"button-link\" href=\"./add-money?check=1\">Check for my deposit</a> <span class=\"small\">On a small box the check can take a minute or two.</span></p></section>");
         // with the open key the box does the rest: the node's own address, then the channel
-        let funding = self.call("funding_status", json!({})).unwrap_or(Value::Null);
-        let auto = funding["open_key"] == true;
         if check && found > 0 && auto {
             let human = self.human_pub();
             let exp = now() + SIGN_WINDOW_S;
@@ -789,7 +804,66 @@ impl App {
             }
             b.push_str("</section>");
         }
+        if by_hand {
+            b.push_str("</details>");
+        }
         self.page("Add money", ctx, b)
+    }
+
+    /// The node the first connection is opened to, as the forms fill it in: the box's own choice, else on mainnet
+    /// the demo shop's node with both its addresses. And whether it is that node.
+    fn default_peer(&self) -> ((String, String), bool) {
+        let genesis = self.cfg.funding_peer.is_none() && self.signer_chain() == "main";
+        (self.cfg.funding_peer.clone().or_else(|| genesis.then(|| (GENESIS_NODE.to_string(), format!("{GENESIS_HOST},{GENESIS_ONION}")))).unwrap_or_default(), genesis)
+    }
+
+    /// Add money's one approval: "when my deposit arrives, open my connection". The owner approves once, sends the
+    /// deposit and may leave; the signer's watcher does the rest ([`ORDER_DAYS`] days at most).
+    fn funding_order_form(&self, ctx: &Ctx, deposit_address: &str) -> String {
+        let human = self.human_pub();
+        let to = match self.call("funding_address", json!({})) {
+            Ok(a) if ok_of(&a) => txt(a.get("address")),
+            Ok(a) => return Self::error_box(&reason_of(&a)),
+            Err(e) => return Self::error_box(&e),
+        };
+        let ((peer, host), genesis) = self.default_peer();
+        let exp = now() + ORDER_DAYS * 86_400;
+        let who = format!("<details{}><summary>Who you connect to{}</summary>\
+            <label>Node key<input name=\"peer\" value=\"{}\" class=\"mono\" autocomplete=\"off\" required pattern=\"0[23][0-9a-fA-F]{{64}}\"></label>\
+            <label>Its address<input name=\"host\" value=\"{}\" class=\"mono\" autocomplete=\"off\" required placeholder=\"host:9735\"></label>\
+            <p class=\"small\">Your payments to shops travel through this node. It never holds your money: the connection is yours. \
+            A node with more than one address: write them with commas between, and they are tried in order.</p></details>",
+            if peer.is_empty() { " open" } else { "" },
+            if genesis { ": Lightning Stream Genesis" } else if peer.is_empty() { "" } else { ": the suggested node" }, esc(&peer), esc(&host));
+        format!("<section class=\"card primary\" id=\"funding-order\"><h2>2. Approve once, then send</h2>\
+            <p>Approve now and you are done: when your deposit arrives, the box moves it to your Lightning node and opens your connection \
+            by itself. It takes about half an hour after you send; you can close this page meanwhile.</p>\
+            <p class=\"small\">This approval does only that, with a deposit that arrives in the next {ORDER_DAYS} days: all of it goes into your \
+            connection. Almost all is yours to spend: the fees, and about 1% that every connection holds back until it is closed, are not.</p>{}</section>",
+            self.signed_form(ctx, "./funding-order", "order", &human, &[("deposit_address", deposit_address.to_string()), ("to", to.clone()), ("expiry", exp.to_string())],
+                &who, "Approve", Ext::Lines(format!("xbt-agentwallet-funding-order-v1\n{deposit_address}\n{to}\n(the node key)\n(its address)\n{exp}"))))
+    }
+
+    /// How far an approved funding order has got, in words; with `cancel`, a way to end it.
+    fn funding_progress_html(&self, ctx: &Ctx, order: &Value, cancel: bool) -> String {
+        let mut b = String::from("<section class=\"card\" id=\"funding-progress\"><h2>Your deposit</h2>");
+        if order["state"] == "forwarded" {
+            b.push_str(&format!("<p><span class=\"pill good\">Arrived</span> <strong class=\"money\">{} sats</strong> are on their way to your Lightning node. \
+                Your connection opens by itself after one confirmation, about 10 minutes.</p>", crate::html::group3(int(order.get("sats")).max(0) as u64)));
+            if int(order.get("tries")) > 0 {
+                b.push_str("<p class=\"small\">The other node was not ready yet. The box keeps trying by itself; nothing was opened and your sats are on your node.</p>");
+            }
+        } else {
+            b.push_str(&format!("<p><span class=\"pill warn\">Waiting for your deposit</span> Nothing has arrived yet. The box looks after every new block \
+                (about every 10 minutes) and does the rest by itself. You can close this page.</p><p class=\"small\">Approved until {} UTC.</p>",
+                esc(&utc(int(order.get("expiry"))))));
+        }
+        if cancel {
+            b.push_str(&format!("<form method=\"post\" action=\"./funding-order-cancel\">{}<button class=\"secondary\">Cancel: I will approve each step myself</button></form>",
+                                Self::csrf_input(ctx)));
+        }
+        b.push_str("</section>");
+        b
     }
 
     /// The last step of Add money, where the box opens the channel itself: each deposit moved to the node, and for
@@ -801,10 +875,7 @@ impl App {
         }
         let mut b = String::from("<section class=\"card\" id=\"open-connection\"><h2>4. Open your connection</h2>");
         let human = self.human_pub();
-        // the box's own choice, else on mainnet the demo shop's node (it has both addresses: the other is said below)
-        let genesis = self.cfg.funding_peer.is_none() && self.signer_chain() == "main";
-        let (peer, host) = self.cfg.funding_peer.clone()
-            .or_else(|| genesis.then(|| (GENESIS_NODE.to_string(), format!("{GENESIS_HOST},{GENESIS_ONION}")))).unwrap_or_default();
+        let ((peer, host), genesis) = self.default_peer();
         let other = " A node with more than one address: write them with commas between, and they are tried in order.";
         for f in &forwards {
             let (txid, amount) = (txt(f.get("txid")), crate::html::group3(int(f.get("sats")).max(0) as u64));
@@ -1072,6 +1143,11 @@ impl App {
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "forward_txid": g("forward_txid"), "expiry": i("expiry"), "signature": sig()})),
                                     &|_| "Your connection is opening. It is ready to pay through after about an hour (6 confirmations); nothing more to do.".into()),
+            "/funding-order" => back("./add-money", self.call("funding_order_set", json!({"to": g("to"), "peer": g("peer").to_ascii_lowercase(), "host": g("host"),
+                                        "expiry": i("expiry"), "signature": sig()})),
+                                     &|_| "Approved. Send your deposit whenever you like: the box moves it and opens your connection by itself. You can close this page.".into()),
+            "/funding-order-cancel" => back("./add-money", self.call("funding_order_cancel", json!({})),
+                                            &|_| "Cancelled. Nothing more happens by itself: each step asks for your approval again.".into()),
             "/deposit-forward" => back("./add-money", self.call("deposit_forward", json!({"to": g("to"), "expiry": i("expiry"), "signature": sig()})),
                                        &|v| format!("{} sats are on their way to your Lightning node. They are there after one confirmation, about 10 minutes.",
                                                     crate::html::group3(int(v.get("sats")).max(0) as u64))),
@@ -1303,6 +1379,15 @@ impl App {
                 b.push_str("<div class=\"flash\" id=\"pin-offer\"><p><strong>Approve with a PIN.</strong> Instead of the key in this browser, \
                             a PIN on any device: the box keeps the key, sealed. Your current key signs the switch once.</p>\
                             <p><a href=\"./keys#pin\">Switch to a PIN →</a></p></div>");
+            }
+        }
+        // an approved deposit on its way: said where the owner looks first
+        if let Ok(f) = self.call("funding_status", json!({})) {
+            if f["order"].is_object() && f["order"]["state"] != "done" {
+                b.push_str(&self.funding_progress_html(ctx, &f["order"], false).replace("</section>", "<p><a href=\"./add-money\">Add money →</a></p></section>"));
+            } else if f["opening"].as_i64().is_some_and(|n| n > 0) {
+                b.push_str("<div class=\"flash\" id=\"connection-opening\"><span class=\"pill good\">Opening</span> Your connection is opening. It is ready to pay \
+                            through after about an hour (6 confirmations); nothing more to do.</div>");
             }
         }
         if hot["hot_over_cap"] == true {

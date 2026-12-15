@@ -196,3 +196,91 @@ fn the_peers_second_address_is_tried_when_the_first_cannot_be_reached() {
     assert_eq!(node.calls.lock().unwrap().last().unwrap(), &format!("open {peer} {fwd}:0"));
     assert_eq!(open("192.0.2.1:9735,not an address")["ok"], false);
 }
+
+/// One approval for the first deposit and its channel (the owner sends the deposit and leaves): the watcher finds
+/// the deposit, forwards it to the signed address and opens the signed peer's channel once it confirms, trying
+/// again while the other node is not ready. Nothing but what was signed, and nothing after a cancel or the expiry.
+#[test]
+fn one_approval_orders_the_deposit_forwarded_and_its_channel_opened_by_the_watcher() {
+    use xbt_signer::approval::funding_order_message;
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    env_for(dir.path());
+    let chain = FakeChain::new("regtest", 6_720);
+    let root = root_with(dir.path(), &runbook_policy(json!({})));
+    let node = std::sync::Arc::new(FakeOpen::default());
+    let s = xbt_signer::signer::Signer::new(&root, xbt_signer::signer::SignerOptions { node: Some(chain.clone()), ln_open: Some(node.clone()), ..Default::default() }).unwrap();
+    let st = call(&s, "deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    let peer = format!("02{}", "ab".repeat(32));
+    let host = "203.0.113.7:9735";
+    let now = xbt_signer::pyjson::now_f64() as i64;
+    let exp = now + 3 * 86_400;
+    let order = |to: &str, peer: &str, exp: i64, signed_to: &str| call(&s, "funding_order_set", json!({"to": to, "peer": peer, "host": host, "expiry": exp,
+        "signature": sign_human(&funding_order_message(&addr, signed_to, peer, host, exp))}));
+    // only to an address the node gave, only as signed, and not further ahead than a week
+    assert!(order(TO, &peer, exp, TO)["reason"].as_str().unwrap().contains("not an address your Lightning node gave"));
+    assert_eq!(call(&s, "funding_address", json!({}))["address"], TO);
+    assert_eq!(order(TO, &peer, exp, "bcrt1qother")["rule"], "human_sig");
+    assert!(order(TO, &peer, now + 30 * 86_400, TO)["reason"].as_str().unwrap().contains("7 days"));
+    let r = order(TO, &peer, exp, TO);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(call(&s, "funding_status", json!({}))["order"]["state"], "waiting");
+
+    // nothing has arrived: the watcher does nothing, and does not scan again until a block comes
+    assert!(s.funding_order_step_for_test().is_none());
+    chain.credit(&hex::encode([0x81; 32]), 0, 250_000, &script, true);
+    assert!(s.funding_order_step_for_test().is_none(), "no new block since the last look");
+    chain.mine(1);
+    age_order(&root, "last_scan");
+    let a = s.funding_order_step_for_test().expect("the deposit is forwarded");
+    let fwd = a["funding_order"]["forwarded"].as_str().expect("forwarded").to_string();
+    let last = sigs_of(&s).pop().unwrap();
+    assert_eq!((last["kind"].as_str(), last["rule"].as_str()), (Some("deposit_forward"), Some("human:funding_order")), "{last}");
+    assert_eq!(call(&s, "funding_status", json!({}))["order"]["state"], "forwarded");
+
+    // not before the forwarded deposit confirms; then a node that is not ready is tried again
+    assert!(s.funding_order_step_for_test().is_none());
+    chain.mine(1);
+    node.unreachable.store(true, std::sync::atomic::Ordering::SeqCst);
+    let a = s.funding_order_step_for_test().unwrap();
+    assert!(a["funding_order"]["open_waits"].is_string(), "{a}");
+    assert!(s.funding_order_step_for_test().is_none(), "not again within the wait");
+    node.unreachable.store(false, std::sync::atomic::Ordering::SeqCst);
+    age_order(&root, "last_try");
+    let a = s.funding_order_step_for_test().unwrap();
+    assert_eq!(a["funding_order"]["opened"].as_str(), Some("ff".repeat(32).as_str()), "{a}");
+    assert!(node.calls.lock().unwrap().contains(&format!("open {peer} {fwd}:0")));
+    let st = call(&s, "funding_status", json!({}));
+    assert_eq!((st["order"]["state"].as_str(), st["forwards"][0]["channel"]["funding_txid"].as_str()), (Some("done"), Some("ff".repeat(32).as_str())), "{st}");
+    // done: a second deposit is not touched by the same approval
+    chain.credit(&hex::encode([0x82; 32]), 0, 300_000, &script, true);
+    chain.mine(1);
+    assert!(s.funding_order_step_for_test().is_none());
+    let hist = call(&s, "history", json!({"limit": 50})).to_string();
+    assert!(hist.contains("funding_order") && hist.contains("deposit_forward") && hist.contains("channel_open"), "{hist}");
+
+    // a cancelled order does nothing; an expired one ends itself
+    let exp2 = exp + 1;
+    assert_eq!(call(&s, "funding_address", json!({}))["ok"], true);
+    let to2 = call(&s, "funding_address", json!({}))["address"].as_str().unwrap().to_string();
+    let r = call(&s, "funding_order_set", json!({"to": to2, "peer": peer, "host": host, "expiry": exp2,
+        "signature": sign_human(&funding_order_message(&addr, &to2, &peer, host, exp2))}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(call(&s, "funding_order_cancel", json!({}))["cancelled"], true);
+    chain.mine(1);
+    assert!(s.funding_order_step_for_test().is_none() && call(&s, "funding_status", json!({}))["order"].is_null());
+}
+
+/// The order's `field` (a time) moved an hour back, as if that long had passed.
+fn age_order(root: &std::path::Path, field: &str) {
+    let p = root.join(".run/funding.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    let t = v["order"][field].as_i64().unwrap_or(0) - 3_600;
+    v["order"][field] = t.into();
+    std::fs::write(&p, v.to_string()).unwrap();
+}
+
+fn sigs_of(s: &xbt_signer::signer::Signer) -> Vec<serde_json::Value> {
+    call(s, "signatures", json!({"limit": 50}))["signatures"].as_array().cloned().unwrap_or_default()
+}

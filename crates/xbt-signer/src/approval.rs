@@ -41,6 +41,16 @@ pub fn deposit_forward_message(deposit_address: &str, dest: &str, expiry: i64) -
     join(&[DEPOSIT_DOMAIN, deposit_address.as_bytes(), dest.as_bytes(), expiry.to_string().as_bytes()])
 }
 
+/// The first deposit and its channel in one approval: when coins arrive at the box's deposit address
+/// `deposit_address`, the signer sends them to `dest` (an address of the owner's Lightning node) and, once that
+/// has a confirmation, opens one channel to `peer` (reached at `host`) from it. Good for a deposit that arrives
+/// before `expiry`.
+pub const FUNDING_ORDER_DOMAIN: &[u8] = b"xbt-agentwallet-funding-order-v1";
+
+pub fn funding_order_message(deposit_address: &str, dest: &str, peer: &str, host: &str, expiry: i64) -> Vec<u8> {
+    join(&[FUNDING_ORDER_DOMAIN, deposit_address.as_bytes(), dest.as_bytes(), peer.as_bytes(), host.as_bytes(), expiry.to_string().as_bytes()])
+}
+
 /// The first channel: a human opens one channel to the node `peer` (reached at `host`), funded with the
 /// forwarded deposit `forward_txid` and nothing else.
 pub const CHANNEL_DOMAIN: &[u8] = b"xbt-agentwallet-channel-open-v1";

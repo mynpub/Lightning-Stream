@@ -39,7 +39,7 @@ fn ui_js_signs_exactly_the_signer_s_messages() {
     let dalek = ed25519_dalek::SigningKey::from_bytes(&[0x11; 32]).verifying_key().to_bytes();
     assert_eq!(pk, dalek, "the same public key from the same seed");
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 11);
+    assert_eq!(cases.len(), 12);
     for c in cases {
         let f = &c["fields"];
         let s = |k: &str| f[k].as_str().unwrap().to_string();
@@ -60,6 +60,8 @@ fn ui_js_signs_exactly_the_signer_s_messages() {
                           xbt_wallet_ui::msg::channel_open(&s("peer"), &s("host"), &s("forward_txid"), i("expiry"))),
             "deposit" => (approval::deposit_forward_message(&s("deposit_address"), &s("to"), i("expiry")),
                           xbt_wallet_ui::msg::deposit_forward(&s("deposit_address"), &s("to"), i("expiry"))),
+            "order" => (approval::funding_order_message(&s("deposit_address"), &s("to"), &s("peer"), &s("host"), i("expiry")),
+                        xbt_wallet_ui::msg::funding_order(&s("deposit_address"), &s("to"), &s("peer"), &s("host"), i("expiry"))),
             "unblock" => (approval::unblock_message(&s("block"), i("expiry")), xbt_wallet_ui::msg::unblock(&s("block"), i("expiry"))),
             k => panic!("unknown kind {k}"),
         };
