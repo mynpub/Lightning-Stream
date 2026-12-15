@@ -184,7 +184,11 @@
     // the first deposit, moved from the box's deposit address to the owner's Lightning node
     deposit: function (f) { return joinLines(["xbt-agentwallet-deposit-forward-v1", f.deposit_address, f.to, String(f.expiry)]); },
     // the first channel, opened by the box to the peer named, from the forwarded deposit
-    channel: function (f) { return joinLines(["xbt-agentwallet-channel-open-v1", f.peer, f.host, f.forward_txid, String(f.expiry)]); }
+    channel: function (f) { return joinLines(["xbt-agentwallet-channel-open-v1", f.peer, f.host, f.forward_txid, String(f.expiry)]); },
+    // one approval for the first deposit: when it arrives, it is moved to the owner's node and the connection opened
+    order: function (f) {
+      return joinLines(["xbt-agentwallet-funding-order-v1", f.deposit_address, f.to, String(f.peer).trim().toLowerCase(), String(f.host).trim(), String(f.expiry)]);
+    }
   };
 
   // ---- the key in this browser: the seed XORed with a PBKDF2 pad of the passphrase, and a MAC ------

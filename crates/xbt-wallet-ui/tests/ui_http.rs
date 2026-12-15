@@ -33,11 +33,25 @@ fn start(policy_extra: Value, witness: bool, tweak: impl FnOnce(&mut Config)) ->
     start_on(Rig::new(policy_extra, witness), tweak)
 }
 
-/// The UI in front of this rig's signer.
+/// The UI in front of this rig's signer, with every page in the menu (as the owner sets it with the Advanced
+/// switch): most tests here are of those pages. [`start_fresh`] is the box as installed: the simple view.
 fn start_on(rig: Rig, tweak: impl FnOnce(&mut Config)) -> Box_ {
+    start_with(rig, tweak, true)
+}
+
+/// The UI as installed: no view chosen yet.
+fn start_fresh(rig: Rig, tweak: impl FnOnce(&mut Config)) -> Box_ {
+    start_with(rig, tweak, false)
+}
+
+fn start_with(rig: Rig, tweak: impl FnOnce(&mut Config), every_page: bool) -> Box_ {
     let sock_path = rig.dir.path().join("signer.sock");
     let sock = xbt_signer::server::spawn(rig.s.clone(), &sock_path, false).unwrap();
     let data = tempfile::tempdir().unwrap();
+    if every_page {
+        std::fs::create_dir_all(data.path().join("ui")).unwrap();
+        std::fs::write(data.path().join("ui").join(xbt_wallet_ui::prefs::FILE), r#"{"advanced": true, "seed_written": true}"#).unwrap();
+    }
     let mut cfg = Config::for_test(sock_path, data.path().join("ui"), "127.0.0.1:0");
     tweak(&mut cfg);
     let app = App::new(cfg).unwrap();
@@ -492,17 +506,21 @@ fn the_policy_editor_shows_the_signer_s_errors_and_applies_a_signed_change_live(
     let r = br.post("/policy-apply", &[("csrf", &csrf), ("text", &text), ("prev_sha256", &sha), ("expiry", &exp), ("signature", &sig(&m))]);
     assert_eq!(br.flash_after(&r), "Policy applied; it is in force now.");
     assert_eq!(bx.rig.s.config().human_threshold_sats, 5000);
-    // JSON mode, with a restart-only key
+    // JSON mode, with a restart-only key; the sealing interval beside it takes effect at once (a real box asked for a restart)
     let cur = bx.rig.call("policy_get", json!({}));
     let mut p = cur["policy"].clone();
     p["anchor_interval_s"] = 30.into();
+    p["treasury_csv"] = (cur["policy"]["treasury_csv"].as_i64().unwrap_or(144) + 1).into();
     let prev = br.post("/policy", &[("csrf", &csrf), ("mode", "json"), ("json", &p.to_string())]).body;
     assert!(prev.contains("after restart"));
     let (text, sha, exp) = (field(&prev, "text"), field(&prev, "prev_sha256"), field(&prev, "expiry"));
     let r = br.post("/policy-apply", &[("csrf", &csrf), ("text", &text), ("prev_sha256", &sha), ("expiry", &exp),
                                         ("signature", &sig(&policy_message(&sha, exp.parse().unwrap(), &text)))]);
-    assert!(br.flash_after(&r).contains("waits for the app to restart (How often the records are sealed)"), "{}", br.flash_after(&r));
-    assert!(br.get("/policy").body.contains("waiting for the app to restart: How often the records are sealed"));
+    let said = br.flash_after(&r);
+    assert!(said.contains("waits for the app to restart (Treasury delay") && !said.contains("sealed"), "{said}");
+    let page = br.get("/policy").body;
+    assert!(page.contains("waiting for the app to restart: Treasury delay") && !page.contains("restart: How often the records are sealed"), "{page}");
+    assert_eq!(bx.rig.s.anchor.interval_s(), 30.0);
     assert!(br.post("/policy", &[("csrf", &csrf), ("mode", "json"), ("json", "{nope")]).body.contains("policy.json: key must be a string"));
     // the template
     assert!(br.get("/policy?template=starter").body.contains("name=\"f_max_per_tx_sats\" value=\"100000\""));
@@ -739,6 +757,72 @@ fn editing_one_rule_keeps_every_section_the_form_does_not_show() {
     let p = bx.rig.call("policy_get", json!({}))["policy"].clone();
     assert_eq!(p["ln"]["max_fee_ppm"], 4000, "{p}");
     assert_eq!(p["tickets"]["tasks"]["films"]["budget_sats"], 700, "{p}");
+}
+
+/// A real box lost its browser key and needed a hand fix. Behind the box's own login, Keys asks for a reset that
+/// waits a day; every page says so, with a Cancel. Without that login, no reset is offered in the browser.
+#[test]
+fn a_lost_key_is_reset_after_a_day_from_keys_behind_the_box_login_and_every_page_can_cancel_it() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |_| {});
+    let mut br = logged_in(&bx);
+    assert!(!br.get("/keys").body.contains("id=\"lost-key\""), "no box login in front: no reset in the browser");
+    assert_ne!(br.act("/keys", "/approval-reset", &[("sure", "1")]).location(), "./keys");
+    assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+    let bx = start(json!({}), true, |c| c.behind_box_login = true);
+    let mut br = logged_in(&bx);
+    let keys = br.get("/keys").body;
+    assert!(keys.contains("id=\"lost-key\"") && keys.contains("one day"), "{keys}");
+    let r = br.act("/keys", "/approval-reset", &[("sure", "1")]);
+    assert!(br.flash_after(&r).contains("takes effect in one day"));
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("id=\"key-reset\"") && wallet.contains("./approval-reset-cancel"), "{wallet}");
+    assert!(!br.get("/keys").body.contains("id=\"lost-key\""), "asked once");
+    let r = br.act("/wallet", "/approval-reset-cancel", &[]);
+    assert!(br.flash_after(&r).contains("Reset cancelled"));
+    assert!(!br.get("/wallet").body.contains("id=\"key-reset\""));
+    assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+}
+
+/// The simple view's rollout: an owner who approves with a key in the browser is offered the PIN on the Wallet
+/// page, and not once the PIN approves.
+#[test]
+fn a_browser_key_owner_is_offered_the_pin_in_the_simple_view() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start_fresh(Rig::new(json!({}), false), |_| {});
+    let mut br = logged_in(&bx);
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("id=\"pin-offer\"") && wallet.contains("./keys#pin"), "{wallet}");
+    br.act("/wallet", "/advanced", &[("on", "1")]);
+    assert!(!br.get("/wallet").body.contains("id=\"pin-offer\""), "every page: the owner chose, no nudge");
+}
+
+/// A real-box run: the Setup page of the simple view offered only a key in the browser, and the PIN waited on Keys.
+#[test]
+fn the_simple_setup_offers_a_pin_first_and_returns_to_setup_with_the_step_done() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = Rig::new(json!({"human_pubkey": ""}), true);
+    let code_file = rig.root.join(".run/enroll-code");
+    let bx = start_on(rig, |c| c.enroll_code_file = Some(code_file.clone()));
+    let mut br = logged_in(&bx);
+    // every page in the menu: the browser key leads, the PIN is the other way
+    br.act("/wallet", "/advanced", &[("on", "1")]);
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("id=\"keygen\"") && setup.contains("Or approve with a PIN instead") && setup.contains("./pin-set"), "{setup}");
+    // the simple view: the PIN leads, the browser key is the other way
+    br.act("/wallet", "/advanced", &[("on", "0")]);
+    let setup = br.get("/setup").body;
+    let pin = setup.find("action=\"./pin-set\"").expect("a PIN form on Setup");
+    let key = setup.find("Or keep the approval key in this browser instead").expect("the browser key as the other way");
+    assert!(pin < key && setup.contains("name=\"back\" value=\"setup\""), "{setup}");
+    let pin_form = &setup[pin..pin + setup[pin..].find("</form>").unwrap()];
+    assert!(!pin_form.contains("name=\"code\""), "the code is read from its file on the box, not asked for: {pin_form}");
+    let r = br.act("/setup", "/pin-set", &[("back", "setup"), ("new_pin", "4821"), ("new_pin2", "4821")]);
+    assert_eq!(r.location(), "./setup");
+    assert!(br.flash_after(&r).contains("PIN set"));
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("Setup: 1 of") && setup.contains("Your PIN approves") && !setup.contains("./pin-set\""), "{setup}");
+    assert_eq!(bx.rig.call("pin_status", json!({}))["enrolled"], true);
 }
 
 #[test]
@@ -3739,6 +3823,33 @@ fn the_boxs_login_proxy_needs_no_app_password_and_other_peers_still_do() {
     assert!(br.cookie.is_empty(), "no session for a peer that is not the proxy");
 }
 
+/// A node image: the box's login proxy shows the app a secret only the two of them read. A request with it is
+/// the owner's, with no app password and no first-run code; one without it, or with another, still needs them.
+#[test]
+fn the_proxys_secret_is_the_owner_and_a_request_without_it_is_not() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let token = tempfile::NamedTempFile::new().unwrap();
+    let secret = "5f".repeat(32);
+    std::fs::write(token.path(), format!("{secret}\n")).unwrap();
+    let path = token.path().to_path_buf();
+    let b = start(json!({}), false, move |c| c.proxy_login_token_file = Some(path));
+    let mut br = B::new(&b.base);
+    let r = br.send("GET", "/wallet?x=1", None, &[("X-XBT-Proxy-Login", &secret)]);
+    assert_eq!((r.status, r.location()), (303, "./wallet?x=1"), "{}", r.body);
+    assert!(!br.cookie.is_empty(), "a session is made at once");
+    let page = br.send("GET", "/keys", None, &[("X-XBT-Proxy-Login", &secret)]);
+    assert!(page.status == 200 && page.body.contains("id=\"lost-key\""), "the box's login is in front: a lost key can be reset: {}", page.body);
+    for bad in ["", "short", &"5e".repeat(32)] {
+        let mut other = B::new(&b.base);
+        let r = other.send("GET", "/wallet", None, &[("X-XBT-Proxy-Login", bad)]);
+        assert!(r.status != 200 && other.cookie.is_empty(), "{bad:?}: {} {}", r.status, r.body);
+    }
+    // an empty or missing secret file lets nobody in
+    std::fs::write(token.path(), "").unwrap();
+    let mut other = B::new(&b.base);
+    assert!(other.send("GET", "/wallet", None, &[("X-XBT-Proxy-Login", "")]).status != 200 && other.cookie.is_empty());
+}
+
 /// The box hands the setup page the signer's one-time code: the owner types nothing from a log.
 #[test]
 fn the_enrolment_code_the_box_gives_is_filled_in() {
@@ -6295,10 +6406,16 @@ fn the_wallet_and_the_rules_name_shops_say_what_was_paid_and_the_credit_left() {
 #[test]
 fn the_simple_view_has_four_entries_and_advanced_puts_every_page_back() {
     let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    // as installed: the simple view, for everyone (the rollout's rule), with the switch to every page
+    let fresh = start_fresh(Rig::new(json!({}), false), |c| c.sell = true);
+    let mut fb = logged_in(&fresh);
+    let home = fb.get("/wallet").body;
+    let menu = &home[home.find("id=\"site-nav\"").unwrap()..home.find("</header>").unwrap()];
+    assert!(!menu.contains(">Sell<") && home.contains("class=\"bottom-bar\""), "{menu}");
     let bx = start(json!({}), false, |c| c.sell = true);
     let mut br = logged_in(&bx);
     let menu_of = |page: &str| page[page.find("id=\"site-nav\"").unwrap()..page.find("</header>").unwrap()].to_string();
-    // as installed: every page, and the switch offers the simple view
+    // with every page chosen, the switch offers the simple view
     let before = menu_of(&br.get("/browse").body);
     assert!(before.contains(">Buy<") && before.contains(">Sell<") && before.contains(">Simple view</button>"), "{before}");
     assert!(!br.get("/browse").body.contains("class=\"bottom-bar\""));
@@ -6543,6 +6660,73 @@ fn with_the_open_key_add_money_moves_the_deposit_and_opens_the_connection() {
     assert!(br.flash_after(&r).contains("Your connection is opening"), "{}", r.body);
     let done = br.get("/add-money").body;
     assert!(done.contains("your connection is opening") && !done.contains("data-sign=\"channel\""), "{done}");
+}
+
+/// A box as installed: Add money first asks for the 24 words to be written down, once, with the box's own page
+/// that shows them; no address is shown before the tick.
+///
+/// FAILS before: an owner could fund the box without ever seeing the words.
+#[test]
+fn add_money_opens_once_the_24_words_are_written_down() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start_fresh(Rig::new(json!({}), false), |c| c.seed_page = Some("/_box/seed".into()));
+    let mut br = logged_in(&bx);
+    let addr = bx.rig.call("deposit_status", json!({}))["address"].as_str().unwrap().to_string();
+    let page = br.get("/add-money").body;
+    assert!(page.contains("id=\"seed-step\"") && page.contains("href=\"/_box/seed\"") && !page.contains(&addr), "{page}");
+    // not without the tick
+    assert_eq!(br.act("/add-money", "/seed-written", &[]).location(), "./add-money");
+    assert!(br.get("/add-money").body.contains("id=\"seed-step\""));
+    br.act("/add-money", "/seed-written", &[("written", "1")]);
+    let page = br.get("/add-money").body;
+    assert!(!page.contains("id=\"seed-step\"") && page.contains(&addr), "asked once: {page}");
+    // a box with no such page says where the words are
+    let other = start_fresh(Rig::new(json!({}), false), |c| c.seed_hint = Some("Open Lightning Fork on your Umbrel, then Settings, Recovery words.".into()));
+    let mut br = logged_in(&other);
+    assert!(br.get("/add-money").body.contains("Open Lightning Fork on your Umbrel"));
+}
+
+/// One approval on Add money, before anything is sent: the box then finds the deposit, moves it and opens the
+/// connection by itself, and the page and the Wallet say how far it has got. The step-by-step way stays, folded.
+///
+/// FAILS before: three clicks and two approvals, at two times the owner had to come back for.
+#[test]
+fn one_approval_on_add_money_and_the_box_does_the_rest() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    env_for(dir.path());
+    let chain = FakeChain::new("regtest", 6_720);
+    let root = root_with(dir.path(), &runbook_policy(json!({})));
+    let s = xbt_signer::signer::Signer::new(&root, xbt_signer::signer::SignerOptions { node: Some(chain.clone()), ln_open: Some(Arc::new(OpenNode)), ..Default::default() }).unwrap();
+    let peer = format!("02{}", "ab".repeat(32));
+    let peer_cfg = peer.clone();
+    let bx = start_on(Rig { dir, root, chain, s, witness: None }, move |c| c.funding_peer = Some((peer_cfg, "203.0.113.7:9735".into())));
+    let mut br = logged_in(&bx);
+    let st = bx.rig.call("deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    let page = br.get("/add-money").body;
+    let form = &page[page.find("data-sign=\"order\"").expect("the one approval")..];
+    let exp: i64 = field(form, "expiry").parse().unwrap();
+    assert_eq!((field(form, "to"), field(form, "peer"), field(form, "host")), (NODE_ADDR.to_string(), peer.clone(), "203.0.113.7:9735".to_string()));
+    assert!(page.contains("Or check and approve each step yourself") && page.find("id=\"funding-order\"") < page.find("2. Wait for it to arrive"), "{page}");
+    let r = br.act("/add-money", "/funding-order", &[("to", NODE_ADDR), ("peer", &peer), ("host", "203.0.113.7:9735"), ("expiry", &exp.to_string()),
+        ("signature", &sig(&xbt_wallet_ui::msg::funding_order(&addr, NODE_ADDR, &peer, "203.0.113.7:9735", exp)))]);
+    assert!(br.flash_after(&r).contains("You can close this page"), "{}", r.body);
+    let waiting = br.get("/add-money").body;
+    assert!(waiting.contains("Waiting for your deposit") && !waiting.contains("data-sign=") && waiting.contains("./funding-order-cancel"), "{waiting}");
+    assert!(br.get("/wallet").body.contains("id=\"funding-progress\""), "said on the Wallet too");
+    // the deposit arrives; the watcher moves it, then opens the connection
+    bx.rig.chain.credit(&hex::encode([0x91; 32]), 0, 260_000, &script, true);
+    bx.rig.chain.mine(1);
+    assert!(bx.rig.s.funding_order_step_for_test().is_some());
+    let moved = br.get("/add-money").body;
+    assert!(moved.contains("are on their way to your Lightning node") && moved.contains("259,"), "{moved}");
+    bx.rig.chain.mine(1);
+    let a = bx.rig.s.funding_order_step_for_test().expect("the connection opens");
+    assert_eq!(a["funding_order"]["opened"].as_str(), Some("ee".repeat(32).as_str()), "{a}");
+    let done = br.get("/add-money").body;
+    assert!(done.contains("your connection is opening") && !done.contains("id=\"funding-progress\""), "{done}");
+    assert!(!br.get("/wallet").body.contains("id=\"funding-progress\""));
 }
 
 /// The open key the box bakes is the open key the signer takes.

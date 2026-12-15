@@ -39,6 +39,11 @@ pub(crate) mod vpn_page;
 pub const COOKIE: &str = "xbtui";
 /// How long a signed form stays valid.
 pub const SIGN_WINDOW_S: i64 = 600;
+/// The header the box's login proxy sends its secret in, and the shortest secret taken.
+pub const PROXY_LOGIN_HEADER: &str = "x-xbt-proxy-login";
+pub const PROXY_LOGIN_MIN: usize = 32;
+/// How long Add money's one approval waits for the deposit (the signer takes at most 7 days).
+pub const ORDER_DAYS: i64 = 7;
 
 pub struct App {
     pub cfg: Config,
@@ -105,7 +110,7 @@ pub(crate) const INT_KEYS: [(&str, &str, &str); 13] = [
     ("velocity_max", "At most this many payments…", "velocity"),
     ("velocity_window_s", "…in this many seconds", "velocity"),
     ("hot_balance_cap_sats", "Most this box may hold for agents (sats; 0 means no limit)", "hot"),
-    ("anchor_interval_s", "How often the records are sealed (seconds; after a restart)", "anchor"),
+    ("anchor_interval_s", "How often the records are sealed (seconds)", "anchor"),
     ("treasury_csv", "Treasury delay (blocks; not used by this signer)", "anchor"),
 ];
 
@@ -430,7 +435,23 @@ impl App {
 
     /// Whether the request came through the platform's login proxy (the owner, logged in by the box).
     pub(crate) fn platform_owner(&self, req: &Req) -> bool {
-        self.platform.as_ref().is_some_and(|p| p.is_proxy(&req.peer))
+        self.platform.as_ref().is_some_and(|p| p.is_proxy(&req.peer)) || self.proxy_login(req)
+    }
+
+    /// The request carries the secret the box's login proxy shares with the app (`XBT_UI_PROXY_LOGIN_TOKEN_FILE`):
+    /// it passed the box's own login. The file is read when asked (the box may write it after the app starts).
+    fn proxy_login(&self, req: &Req) -> bool {
+        let Some(path) = &self.cfg.proxy_login_token_file else { return false };
+        let given = req.header(PROXY_LOGIN_HEADER).trim();
+        if given.len() < PROXY_LOGIN_MIN {
+            return false;
+        }
+        std::fs::read_to_string(path).is_ok_and(|t| t.trim().len() >= PROXY_LOGIN_MIN && crate::ct_eq(t.trim().as_bytes(), given.as_bytes()))
+    }
+
+    /// The box's own login is in front of the app: by its proxy's secret, or said so by the box.
+    pub(crate) fn behind_box_login(&self) -> bool {
+        self.cfg.behind_box_login || self.cfg.proxy_login_token_file.is_some()
     }
 
     fn peer_allowed(&self, peer: &str) -> bool {
@@ -726,6 +747,10 @@ impl App {
             Ok(v) => return self.page("Add money", ctx, Self::error_box(&reason_of(&v))),
             Err(e) => return self.page("Add money", ctx, Self::error_box(&e)),
         };
+        // first the 24 words: money sent to a box whose words are not written down is lost with the box
+        if !self.prefs().seed_written {
+            return self.page("Add money", ctx, self.seed_step_html(ctx));
+        }
         let addr = txt(st.get("address"));
         let mut b = format!("<p class=\"lead\">Send XBT from any wallet or exchange to the address below. The app then moves it to your \
             Lightning node, where it becomes the balance you pay shops with.</p>\
@@ -733,6 +758,21 @@ impl App {
             <p class=\"small\">Send at least {} sats: a little goes to network fees, and the rest becomes your balance. The address belongs to this box. Why not straight to your node? Coins that pass through this address can be proven to be \
             XBT's alone, which the app requires before it pays through a channel.</p></section>",
             esc(&addr), crate::html::group3(MIN_DEPOSIT_SATS as u64));
+        // with the open key, one approval and the box does the rest by itself: find the deposit, move it, open the connection
+        let funding = self.call("funding_status", json!({})).unwrap_or(Value::Null);
+        let auto = funding["open_key"] == true;
+        let order = &funding["order"];
+        let ordered = order.is_object() && order["state"] != "done";
+        let waiting_step = funding["forwards"].as_array().is_some_and(|f| f.iter().any(|x| x.get("channel").is_none()));
+        if ordered {
+            b.push_str(&self.funding_progress_html(ctx, order, true));
+            return self.page("Add money", ctx, b);
+        }
+        let by_hand = auto && !waiting_step && !self.human_pub().is_empty();
+        if by_hand {
+            b.push_str(&self.funding_order_form(ctx, &addr));
+            b.push_str(&format!("<details{}><summary>Or check and approve each step yourself</summary>", if check { " open" } else { "" }));
+        }
         b.push_str("<section class=\"card\"><h2>2. Wait for it to arrive</h2>");
         let found = int(st.get("confirmed_sats"));
         if !check {
@@ -749,8 +789,6 @@ impl App {
         }
         b.push_str("<p><a class=\"button-link\" href=\"./add-money?check=1\">Check for my deposit</a> <span class=\"small\">On a small box the check can take a minute or two.</span></p></section>");
         // with the open key the box does the rest: the node's own address, then the channel
-        let funding = self.call("funding_status", json!({})).unwrap_or(Value::Null);
-        let auto = funding["open_key"] == true;
         if check && found > 0 && auto {
             let human = self.human_pub();
             let exp = now() + SIGN_WINDOW_S;
@@ -789,7 +827,95 @@ impl App {
             }
             b.push_str("</section>");
         }
+        if by_hand {
+            b.push_str("</details>");
+        }
         self.page("Add money", ctx, b)
+    }
+
+    /// Add money's first step, once: the Lightning wallet's 24 words, written down. Where the box has a page that
+    /// shows them it is linked; else the platform's words say where they are, or the general ones.
+    fn seed_step_html(&self, ctx: &Ctx) -> String {
+        let how = match (&self.cfg.seed_page, &self.cfg.seed_hint) {
+            (Some(p), _) => format!("<p><a class=\"button-link primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Show my 24 words</a></p>", esc(p)),
+            (None, Some(h)) => format!("<p>{}</p>", esc(h)),
+            (None, None) => "<p>Your Lightning node's own app shows them (in Lightning Fork: its recovery words, or seed).</p>".into(),
+        };
+        format!("<section class=\"card primary\" id=\"seed-step\"><h2>First: write down your 24 words</h2>\
+            <p>The money you add lives in this box's Lightning wallet. Its 24 recovery words are the only way to get that money back if \
+            the box breaks or is lost. Write them on paper, in order, and keep the paper somewhere safe. Do not photograph them or store \
+            them online: anyone who has the words can take the money.</p>{how}\
+            <form method=\"post\" action=\"./seed-written\">{}<label class=\"check\"><input type=\"checkbox\" name=\"written\" value=\"1\" required> \
+            I wrote down my 24 words and keep them safe</label><button>Continue to Add money</button></form>\
+            <p class=\"small\">You are asked once.</p></section>", Self::csrf_input(ctx))
+    }
+
+    /// `POST /seed-written`: the owner's word that the 24 words are written down.
+    fn seed_written_post(&self, ctx: &Ctx, f: &HashMap<String, String>) -> Resp {
+        if f.get("written").is_some_and(|v| v == "1") {
+            let mut p = self.prefs();
+            p.seed_written = true;
+            if let Err(e) = self.save_prefs(&p) {
+                self.flash(ctx, false, e);
+            }
+        }
+        Resp::redirect("./add-money")
+    }
+
+    /// The node the first connection is opened to, as the forms fill it in: the box's own choice, else on mainnet
+    /// the demo shop's node with both its addresses. And whether it is that node.
+    fn default_peer(&self) -> ((String, String), bool) {
+        let genesis = self.cfg.funding_peer.is_none() && self.signer_chain() == "main";
+        (self.cfg.funding_peer.clone().or_else(|| genesis.then(|| (GENESIS_NODE.to_string(), format!("{GENESIS_HOST},{GENESIS_ONION}")))).unwrap_or_default(), genesis)
+    }
+
+    /// Add money's one approval: "when my deposit arrives, open my connection". The owner approves once, sends the
+    /// deposit and may leave; the signer's watcher does the rest ([`ORDER_DAYS`] days at most).
+    fn funding_order_form(&self, ctx: &Ctx, deposit_address: &str) -> String {
+        let human = self.human_pub();
+        let to = match self.call("funding_address", json!({})) {
+            Ok(a) if ok_of(&a) => txt(a.get("address")),
+            Ok(a) => return Self::error_box(&reason_of(&a)),
+            Err(e) => return Self::error_box(&e),
+        };
+        let ((peer, host), genesis) = self.default_peer();
+        let exp = now() + ORDER_DAYS * 86_400;
+        let who = format!("<details{}><summary>Who you connect to{}</summary>\
+            <label>Node key<input name=\"peer\" value=\"{}\" class=\"mono\" autocomplete=\"off\" required pattern=\"0[23][0-9a-fA-F]{{64}}\"></label>\
+            <label>Its address<input name=\"host\" value=\"{}\" class=\"mono\" autocomplete=\"off\" required placeholder=\"host:9735\"></label>\
+            <p class=\"small\">Your payments to shops travel through this node. It never holds your money: the connection is yours. \
+            A node with more than one address: write them with commas between, and they are tried in order.</p></details>",
+            if peer.is_empty() { " open" } else { "" },
+            if genesis { ": Lightning Stream Genesis" } else if peer.is_empty() { "" } else { ": the suggested node" }, esc(&peer), esc(&host));
+        format!("<section class=\"card primary\" id=\"funding-order\"><h2>2. Approve once, then send</h2>\
+            <p>Approve now and you are done: when your deposit arrives, the box moves it to your Lightning node and opens your connection \
+            by itself. It takes about half an hour after you send; you can close this page meanwhile.</p>\
+            <p class=\"small\">This approval does only that, with a deposit that arrives in the next {ORDER_DAYS} days: all of it goes into your \
+            connection. Almost all is yours to spend: the fees, and about 1% that every connection holds back until it is closed, are not.</p>{}</section>",
+            self.signed_form(ctx, "./funding-order", "order", &human, &[("deposit_address", deposit_address.to_string()), ("to", to.clone()), ("expiry", exp.to_string())],
+                &who, "Approve", Ext::Lines(format!("xbt-agentwallet-funding-order-v1\n{deposit_address}\n{to}\n(the node key)\n(its address)\n{exp}"))))
+    }
+
+    /// How far an approved funding order has got, in words; with `cancel`, a way to end it.
+    fn funding_progress_html(&self, ctx: &Ctx, order: &Value, cancel: bool) -> String {
+        let mut b = String::from("<section class=\"card\" id=\"funding-progress\"><h2>Your deposit</h2>");
+        if order["state"] == "forwarded" {
+            b.push_str(&format!("<p><span class=\"pill good\">Arrived</span> <strong class=\"money\">{} sats</strong> are on their way to your Lightning node. \
+                Your connection opens by itself after one confirmation, about 10 minutes.</p>", crate::html::group3(int(order.get("sats")).max(0) as u64)));
+            if int(order.get("tries")) > 0 {
+                b.push_str("<p class=\"small\">The other node was not ready yet. The box keeps trying by itself; nothing was opened and your sats are on your node.</p>");
+            }
+        } else {
+            b.push_str(&format!("<p><span class=\"pill warn\">Waiting for your deposit</span> Nothing has arrived yet. The box looks after every new block \
+                (about every 10 minutes) and does the rest by itself. You can close this page.</p><p class=\"small\">Approved until {} UTC.</p>",
+                esc(&utc(int(order.get("expiry"))))));
+        }
+        if cancel {
+            b.push_str(&format!("<form method=\"post\" action=\"./funding-order-cancel\">{}<button class=\"secondary\">Cancel: I will approve each step myself</button></form>",
+                                Self::csrf_input(ctx)));
+        }
+        b.push_str("</section>");
+        b
     }
 
     /// The last step of Add money, where the box opens the channel itself: each deposit moved to the node, and for
@@ -801,10 +927,7 @@ impl App {
         }
         let mut b = String::from("<section class=\"card\" id=\"open-connection\"><h2>4. Open your connection</h2>");
         let human = self.human_pub();
-        // the box's own choice, else on mainnet the demo shop's node (it has both addresses: the other is said below)
-        let genesis = self.cfg.funding_peer.is_none() && self.signer_chain() == "main";
-        let (peer, host) = self.cfg.funding_peer.clone()
-            .or_else(|| genesis.then(|| (GENESIS_NODE.to_string(), format!("{GENESIS_HOST},{GENESIS_ONION}")))).unwrap_or_default();
+        let ((peer, host), genesis) = self.default_peer();
         let other = " A node with more than one address: write them with commas between, and they are tried in order.";
         for f in &forwards {
             let (txid, amount) = (txt(f.get("txid")), crate::html::group3(int(f.get("sats")).max(0) as u64));
@@ -924,7 +1047,33 @@ impl App {
     }
 
     pub(crate) fn page(&self, title: &str, ctx: &Ctx, body: String) -> Resp {
+        let body = format!("{}{body}", self.key_reset_banner(ctx));
         Resp::html(200, self.render(title, ctx, &body))
+    }
+
+    /// While a reset of the approval key waits: on every page, when it takes effect and a Cancel, so that an
+    /// owner who did not ask for it (or found the key again) stops it.
+    fn key_reset_banner(&self, ctx: &Ctx) -> String {
+        let st = self.pin_status();
+        let Some(at) = st["key_reset"]["effective"].as_i64() else { return String::new() };
+        format!("<div class=\"flash bad\" id=\"key-reset\"><p><strong>Your approval key will be reset {}.</strong> Until then nothing is \
+                 approved; payments within your rules go on. Then you set a new PIN or key on Setup.</p>\
+                 <form method=\"post\" action=\"./approval-reset-cancel\">{}<button>I did not ask for this, or I have my key: cancel the reset</button></form></div>",
+                esc(&format!("on {} UTC", utc(at))), Self::csrf_input(ctx))
+    }
+
+    /// Keys: a lost approval key, reset after a day (only where every request has passed the box's own login).
+    fn key_reset_section(&self, ctx: &Ctx, human: &str) -> String {
+        if human.is_empty() || !self.behind_box_login() || !self.pin_status()["key_reset"].is_null() {
+            return String::new();
+        }
+        format!("<section class=\"card\" id=\"lost-key\"><h2>Lost your approval key or PIN?</h2>\
+            <p>Ask for a reset here. It takes effect after one day: until then nothing is approved, every page says so, and \
+            anyone who opens the app can cancel it. Payments within your current rules go on. After the day, set a new PIN or \
+            key on Setup; your rules stay as they are.</p>\
+            <form method=\"post\" action=\"./approval-reset\">{}<label class=\"check\"><input type=\"checkbox\" name=\"sure\" value=\"1\" required> \
+            I have lost my approval key or PIN</label><button class=\"secondary\">Reset my approval key in one day</button></form></section>",
+            Self::csrf_input(ctx))
     }
 
     pub(crate) fn csrf_input(ctx: &Ctx) -> String {
@@ -1041,11 +1190,17 @@ impl App {
         match req.path.as_str() {
             "/app" => self.app_open(ctx, f),
             "/advanced" => self.advanced_post(ctx, f),
+            "/seed-written" => self.seed_written_post(ctx, f),
             "/favorite" => self.favorite_post(ctx, f),
             "/limits" => self.limits_post(ctx, f),
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "forward_txid": g("forward_txid"), "expiry": i("expiry"), "signature": sig()})),
                                     &|_| "Your connection is opening. It is ready to pay through after about an hour (6 confirmations); nothing more to do.".into()),
+            "/funding-order" => back("./add-money", self.call("funding_order_set", json!({"to": g("to"), "peer": g("peer").to_ascii_lowercase(), "host": g("host"),
+                                        "expiry": i("expiry"), "signature": sig()})),
+                                     &|_| "Approved. Send your deposit whenever you like: the box moves it and opens your connection by itself. You can close this page.".into()),
+            "/funding-order-cancel" => back("./add-money", self.call("funding_order_cancel", json!({})),
+                                            &|_| "Cancelled. Nothing more happens by itself: each step asks for your approval again.".into()),
             "/deposit-forward" => back("./add-money", self.call("deposit_forward", json!({"to": g("to"), "expiry": i("expiry"), "signature": sig()})),
                                        &|v| format!("{} sats are on their way to your Lightning node. They are there after one confirmation, about 10 minutes.",
                                                     crate::html::group3(int(v.get("sats")).max(0) as u64))),
@@ -1092,6 +1247,10 @@ impl App {
             "/policy-apply" => self.policy_apply(ctx, f),
             "/api/pin-sign" => self.api_pin_sign(f),
             "/pin-set" => self.pin_set_post(ctx, f),
+            "/approval-reset" if self.behind_box_login() && g("sure") == "1" => back("./keys", self.call("approval_reset_ask", json!({"gate": self.pin_gate()})),
+                &|_| "Reset asked: it takes effect in one day. Every page shows it, with a Cancel.".into()),
+            "/approval-reset-cancel" => back("./", self.call("approval_reset_cancel", json!({"gate": self.pin_gate()})),
+                &|_| "Reset cancelled. Your approval key approves again.".into()),
             "/pin-change" => {
                 if g("new_pin") != g("new_pin2") {
                     self.flash(ctx, false, "The two new PINs differ: type the same digits twice.");
@@ -1206,8 +1365,8 @@ impl App {
         let main = ack || self.cfg.ln.dir.join(crate::setup::MAINNET_ACK_FILE).is_file() || (!paying && connected && self.signer_chain() == "main");
         // (done, title, what it is, where to go, its button)
         let mut steps: Vec<(bool, &str, &str, String, &str)> = vec![
-            (human, "Make your approval key", "It is how you say yes to a rule change or a large payment. It stays in this browser.",
-             "./setup".into(), "Make the key")];
+            (human, "Make your approval key", "It is how you say yes to a rule change or a large payment: a PIN kept on this box, or a key in this browser.",
+             "./setup".into(), "Choose how you approve")];
         if !connected {
             steps.push((false, "Connect your Lightning node", "The app pays through your own node.", "./lightning".into(), "Connect it"));
         }
@@ -1264,6 +1423,25 @@ impl App {
         let approvals = self.call("approvals", json!({})).unwrap_or(json!({}));
         if approvals["human_key"] == false {
             b.push_str("<div class=\"flash warn\">No approval key yet: <a href=\"./setup\">finish the setup</a>.</div>");
+        }
+        // the simple view's rollout: an owner who approves with a key in the browser is offered the PIN once it is here
+        // (its handover is one signature by that key, on Keys)
+        if approvals["human_key"] != false && self.simple() {
+            let st = self.pin_status();
+            if st["human_key"] == true && st["enrolled"] == false && st["reset_needed"] != true && st["key_reset"].is_null() && !st.is_null() {
+                b.push_str("<div class=\"flash\" id=\"pin-offer\"><p><strong>Approve with a PIN.</strong> Instead of the key in this browser, \
+                            a PIN on any device: the box keeps the key, sealed. Your current key signs the switch once.</p>\
+                            <p><a href=\"./keys#pin\">Switch to a PIN →</a></p></div>");
+            }
+        }
+        // an approved deposit on its way: said where the owner looks first
+        if let Ok(f) = self.call("funding_status", json!({})) {
+            if f["order"].is_object() && f["order"]["state"] != "done" {
+                b.push_str(&self.funding_progress_html(ctx, &f["order"], false).replace("</section>", "<p><a href=\"./add-money\">Add money →</a></p></section>"));
+            } else if f["opening"].as_i64().is_some_and(|n| n > 0) {
+                b.push_str("<div class=\"flash\" id=\"connection-opening\"><span class=\"pill good\">Opening</span> Your connection is opening. It is ready to pay \
+                            through after about an hour (6 confirmations); nothing more to do.</div>");
+            }
         }
         if hot["hot_over_cap"] == true {
             b.push_str("<div class=\"flash warn\">This box holds more than you allowed: <a href=\"./keys\">move the extra to your own wallet</a>.</div>");
@@ -1392,7 +1570,10 @@ impl App {
                                                                        Some("needs_human") => "Asked for your approval".into(), v => format!("Decision: {}", v.unwrap_or("")) },
                     Some("ticket_over_cap") => "A seller charged past the limit".into(),
                     Some("ticket_seller_fault") => "A seller broke the rules: stopped".into(),
-                    Some(t) => { let t = t.replace('_', " "); let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }
+                    Some(t) => match ticket_words(t) {
+                        Some(w) => w.to_string(),
+                        None => { let t = t.replace('_', " "); let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }
+                    },
                     None => String::new(),
                 };
                 // a ticket's row has its amount too (0.2.1 showed none). A settled payment: what was paid, as its settled record says,
@@ -2283,7 +2464,7 @@ impl App {
     /// handed over by the browser key (the form's signature).
     fn pin_set_post(&self, ctx: &Ctx, f: &HashMap<String, String>) -> Resp {
         let g = |k: &str| f.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
-        let to = Resp::redirect("./keys#pin");
+        let to = Resp::redirect(if g("back") == "setup" { "./setup" } else { "./keys#pin" });
         if g("new_pin") != g("new_pin2") {
             self.flash(ctx, false, "The two PINs differ: type the same digits twice.");
             return to;
@@ -2310,6 +2491,24 @@ impl App {
         to
     }
 
+    /// The form that makes the box's PIN key the first approval key (no key enrolled yet), or `None` where this box
+    /// cannot (a signer without PIN support, or approvals locked by wrong PINs). `back`: the page to return to.
+    fn pin_first_form(&self, ctx: &Ctx, back: &str) -> Option<String> {
+        let st = self.pin_status();
+        if st.is_null() || st["enrolled"] == true || st["reset_needed"] == true {
+            return None;
+        }
+        self.call("pin_prepare", json!({"gate": self.pin_gate()})).ok().filter(|v| v["ok"] == true && v["needs"] == "code")?;
+        // the enrolment code is read from its file on the box; asked for only where the UI has no copy
+        let code = if self.cfg.enroll_code_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|c| !c.trim().is_empty()) { "" }
+                   else { "<label>Enrolment code (from the box's install)<input name=\"code\" autocomplete=\"off\" required></label>" };
+        Some(format!("<form method=\"post\" action=\"./pin-set\">{}<input type=\"hidden\" name=\"back\" value=\"{}\">{code}\
+            <label>PIN (4 to 8 digits)<input name=\"new_pin\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]{{4,8}}\" autocomplete=\"new-password\" required></label>\
+            <label>PIN again<input name=\"new_pin2\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]{{4,8}}\" autocomplete=\"new-password\" required></label>\
+            <button>Use a PIN for approvals</button></form><p class=\"hint\">Five wrong PINs in a row lock approvals for a while.</p>",
+            Self::csrf_input(ctx), esc(back)))
+    }
+
     /// The Keys page's PIN section: set a PIN (with the enrolment code, or handed over by the browser key), or change it.
     fn pin_section(&self, ctx: &Ctx, human: &str) -> String {
         let st = self.pin_status();
@@ -2319,14 +2518,17 @@ impl App {
         if st["enrolled"] == true {
             b.push_str("<p>Your PIN approves everything that spends money. The key it unlocks is kept on this box, sealed.</p>");
             b.push_str(&format!("<form method=\"post\" action=\"./pin-change\">{}<label>Current PIN<input name=\"pin\" type=\"password\" inputmode=\"numeric\" autocomplete=\"current-password\" required></label>\
-                {}<button>Change the PIN</button></form><p class=\"hint\">Forgot it? Reset it from the box's own page (the app's Reset PIN action), then set a new one.</p>",
-                Self::csrf_input(ctx), pins.replace("PIN (4", "New PIN (4").replace("PIN again", "New PIN again")));
+                {}<button>Change the PIN</button></form><p class=\"hint\">{}</p>",
+                Self::csrf_input(ctx), pins.replace("PIN (4", "New PIN (4").replace("PIN again", "New PIN again"),
+                if self.behind_box_login() { "Forgot it? Ask for a reset below (Lost your approval key or PIN?)." }
+                else { "Forgot it? On the box, stop the app and run xbt-signer pin-reset; the next start lets you set a new PIN." }));
         } else if st["reset_needed"] == true {
-            b.push_str("<p class=\"flash bad\">Too many wrong PINs: reset the PIN from the box's own page.</p>");
+            b.push_str(if self.behind_box_login() { "<p class=\"flash bad\">Too many wrong PINs: ask for a reset below (Lost your approval key or PIN?).</p>" }
+                       else { "<p class=\"flash bad\">Too many wrong PINs: on the box, stop the app and run xbt-signer pin-reset.</p>" });
         } else if human.is_empty() {
-            b.push_str(&format!("<p>Instead of a key in this browser, choose a PIN: the box keeps the approval key, sealed, and uses it only \
-                when the right PIN is typed. Five wrong PINs in a row lock approvals for a while.</p>\
-                <form method=\"post\" action=\"./pin-set\">{}{pins}<button>Use a PIN for approvals</button></form>", Self::csrf_input(ctx)));
+            b.push_str("<p>Instead of a key in this browser, choose a PIN: the box keeps the approval key, sealed, and uses it only \
+                when the right PIN is typed.</p>");
+            b.push_str(&self.pin_first_form(ctx, "keys").unwrap_or_else(|| format!("<form method=\"post\" action=\"./pin-set\">{}{pins}<button>Use a PIN for approvals</button></form>", Self::csrf_input(ctx))));
         } else {
             match self.call("pin_prepare", json!({"gate": self.pin_gate()})) {
                 Ok(v) if v["ok"] == true => {
@@ -2354,6 +2556,7 @@ impl App {
         let hot_addr = txt(hot.get("hot_address"));
         let exp = now() + SIGN_WINDOW_S;
         let mut b = self.pin_section(ctx, &human);
+        b.push_str(&self.key_reset_section(ctx, &human));
         b.push_str(&format!("<section class=\"card\" id=\"human-key-state\" data-enrolled=\"{}\"><h2>Your approval key</h2>", esc(&human)));
         b.push_str(&kv(&[("Enrolled public key", if human.is_empty() { "<span class=\"tag bad\">none</span>".into() } else { format!("<code>{}</code>", esc(&human)) })]));
         b.push_str("<p id=\"browser-key\" class=\"msg\"></p>");
@@ -2538,12 +2741,23 @@ impl App {
         let total = done.len();
         let mut b = format!("<p class=\"lead\">Setup: {n} of {total} done. The app is safe to leave running after each step: nothing is paid until your rules allow it.</p>\
                              <p class=\"small\"><span class=\"pill good\">Password</span> {}</p><ol class=\"steps\">",
-                            if self.platform.is_some() { "Not needed: you opened the app from your box's dashboard, which already asked who you are." }
+                            if self.platform.is_some() || self.cfg.proxy_login_token_file.is_some() { "Not needed: you opened the app from your box's dashboard, which already asked who you are." }
                             else { "Set. You are logged out after 15 minutes without use." });
-        let key_body = if human.is_empty() {
-            format!("<p>Your approval key is how you say yes to a large payment or a change of rules. It is made and kept in this browser, \
-                     under a passphrase only you know.</p><section id=\"human-key-state\" data-enrolled=\"\"><p id=\"browser-key\" class=\"msg\"></p>{}</section>",
+        let pin_form = if human.is_empty() { self.pin_first_form(ctx, "setup") } else { None };
+        let key_body = if let (true, Some(pin)) = (human.is_empty() && self.simple(), &pin_form) {
+            // simple view: a PIN first (the box keeps the key, sealed); the key in this browser is the other way
+            format!("<p>Your approval is how you say yes to a large payment or a change of rules. Choose a PIN: the box keeps the \
+                     approval key, sealed, and uses it only when the right PIN is typed.</p>{pin}\
+                     <details><summary>Or keep the approval key in this browser instead</summary>\
+                     <section id=\"human-key-state\" data-enrolled=\"\"><p id=\"browser-key\" class=\"msg\"></p>{}</section></details>",
                     self.keygen_block(ctx, true))
+        } else if human.is_empty() {
+            format!("<p>Your approval key is how you say yes to a large payment or a change of rules. It is made and kept in this browser, \
+                     under a passphrase only you know.</p><section id=\"human-key-state\" data-enrolled=\"\"><p id=\"browser-key\" class=\"msg\"></p>{}</section>{}",
+                    self.keygen_block(ctx, true),
+                    pin_form.map(|f| format!("<details><summary>Or approve with a PIN instead</summary>{f}</details>")).unwrap_or_default())
+        } else if self.pin_approves() {
+            "<p>Your PIN approves. The key it unlocks is kept on this box, sealed.</p><p><a href=\"./keys#pin\">Change the PIN →</a></p>".to_string()
         } else {
             format!("<section id=\"human-key-state\" data-enrolled=\"{}\"><p>Made and enrolled.</p><p id=\"browser-key\" class=\"msg\"></p>\
                      <details><summary>Its public half</summary><p><code>{}</code></p></details>\
@@ -2685,6 +2899,35 @@ pub(crate) fn refusal_words(e: &Value) -> Option<(String, String)> {
     Some(("Not paid".into(), if plain.starts_with("Your node said:") { format!("The wallet did not pay. {reason}") } else { format!("Not paid. {plain}") }))
 }
 
+/// Events of a paid connection that are its bookkeeping, not something a person acts on or pays: left out of Activity
+/// (the Records page keeps the signed ones).
+const TICKET_BOOKKEEPING: [&str; 13] = ["ticket_open", "ticket_lock", "ticket_release", "ticket_stop", "ticket_offer_passed", "ticket_route_waited",
+    "ticket_session_again", "ticket_resumed", "ticket_resume_skipped", "ticket_prepaid_shown", "ticket_paid_first_met", "ticket_cap_full_kept",
+    "ticket_retired"];
+
+/// A ticket event's row in Activity, in words; `None`: the event's own name, made readable.
+pub(crate) fn ticket_words(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "ticket_hold" => "Paused paying this shop for a while",
+        "ticket_failed" => "A payment to the shop failed: nothing was paid",
+        "ticket_answer_given_up" => "Stopped waiting for the shop's answer",
+        "ticket_credit_given_up" => "Credit with the shop given up",
+        "ticket_prepaid_given_up" => "A ticket paid ahead was given up",
+        "ticket_cancel_asked" => "Asked the shop to cancel a ticket",
+        "ticket_interim_fault" | "ticket_interim_undercount" => "The shop's running count was wrong",
+        "ticket_prepay_overdue" => "A payment ahead is overdue",
+        "ticket_prepay_pending" => "A payment ahead is still on its way",
+        "ticket_prepay_unanswered" => "The shop did not answer a payment ahead",
+        "ticket_recovered" => "A payment found again after a restart",
+        "ticket_slot_failure" => "Your node had no room for another payment: paying in smaller steps",
+        "ticket_start_failed" => "Paying the shop could not start",
+        "ticket_outage_round" => "Your node could not be reached for a moment",
+        "ticket_paid_first" => "Paid first, as the shop asks",
+        "lottery_open" => "Entered a draw",
+        _ => return None,
+    })
+}
+
 /// Whether the wallet's event `e` is a row of Recent activity, among `all` the page read. Left out: a reservation's
 /// bookkeeping (its booking made what was paid), the signer's start (no shop to name), a prepaid ticket's booking and
 /// payment where the reservation and the exact Paid row of the same payment say them (0.2.6 showed both, rounded and exact).
@@ -2692,6 +2935,8 @@ pub(crate) fn activity_row(e: &Value, all: &[Value]) -> bool {
     let hash = e["payment_hash"].as_str().unwrap_or("");
     match e["type"].as_str() {
         Some("ln_amend" | "ticket_start") => false,
+        // a paid connection's own bookkeeping: its Reserved and Paid rows say what it cost (a real box showed "Ticket lock")
+        Some(t) if TICKET_BOOKKEEPING.contains(&t) => false,
         Some("ticket_prepay") if !hash.is_empty() => !all.iter().any(|x| x["type"] == "commit" && x["txid"].as_str() == Some(&format!("ticket:{hash}"))),
         Some("ticket_prepaid") if !hash.is_empty() => {
             !all.iter().any(|x| matches!(x["type"].as_str(), Some("ticket_settled" | "ln_settled")) && x["payment_hash"].as_str() == Some(hash))
@@ -3508,6 +3753,20 @@ mod handson_0202_tests {
         for k in ["ticket_settled", "ticket_prepay", "ticket_release", "ln_payment", "lottery_win_pay", "human_sweep"] {
             assert!(!kind_words(k).contains('_'), "{k}");
         }
+    }
+}
+
+#[cfg(test)]
+mod activity_word_tests {
+    use super::*;
+
+    #[test]
+    fn a_paid_connection_s_bookkeeping_is_not_a_row_and_its_other_events_are_in_words() {
+        let all = vec![json!({"type": "ticket_lock", "session": "s"}), json!({"type": "ticket_open"}), json!({"type": "ticket_hold"})];
+        assert!(!activity_row(&all[0], &all) && !activity_row(&all[1], &all));
+        assert!(activity_row(&all[2], &all));
+        assert_eq!(ticket_words("ticket_hold"), Some("Paused paying this shop for a while"));
+        assert_eq!(ticket_words("ticket_lock"), None);
     }
 }
 

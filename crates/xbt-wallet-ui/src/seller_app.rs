@@ -981,8 +981,9 @@ impl Rewriter {
 pub fn spawn(app: &Arc<App>, strict: bool) -> Result<Vec<(u16, xbt_svc::http::Running)>, String> {
     let host = app.cfg.bind.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| "127.0.0.1".into());
     let mut out = vec![];
-    for &port in &app.cfg.app_ports {
-        let addr = format!("{host}:{port}");
+    for (i, &port) in app.cfg.app_ports.iter().enumerate() {
+        // behind a proxy that holds the public port, the app listens on a local one; the origin stays the public port's
+        let addr = format!("{host}:{}", bind_port(&app.cfg.app_ports, &app.cfg.app_bind_ports, i));
         let run = std::net::TcpListener::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))
             .and_then(|l| xbt_svc::http::serve(Arc::new(AppOrigin { app: app.clone(), port }), l, 8).map_err(|e| format!("serve {addr}: {e}")));
         match run {
@@ -995,9 +996,21 @@ pub fn spawn(app: &Arc<App>, strict: bool) -> Result<Vec<(u16, xbt_svc::http::Ru
     Ok(out)
 }
 
+/// The port the app listens on for the `i`th of `public`: its own, or the one `local` names for it.
+fn bind_port(public: &[u16], local: &[u16], i: usize) -> u16 {
+    local.get(i).copied().unwrap_or(public[i])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn behind_a_proxy_the_app_listens_on_the_local_port_named_for_each_public_one() {
+        assert_eq!(bind_port(&[33521, 33522], &[], 1), 33522);
+        assert_eq!(bind_port(&[33521, 33522], &[33531, 33532], 1), 33532);
+        assert_eq!(bind_port(&[33521, 33522], &[33531], 1), 33522, "none named for it: its own");
+    }
 
     /// A visit that reached its limit waits for its owner to raise it: it is open, so stopping another visit to the same shop
     /// leaves the connection it will go on with. One stopped, or ended any other way, is not.

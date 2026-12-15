@@ -190,6 +190,30 @@ impl FundingLog {
         self.forwards().into_iter().find(|f| f["txid"].as_str() == Some(txid))
     }
 
+    /// The owner's standing order for the first deposit (`funding_order_set`), with how far it has got.
+    pub fn order(&self) -> Option<Value> {
+        Some(self.read()["order"].clone()).filter(Value::is_object)
+    }
+
+    /// Replace the order (`None`: there is none any more).
+    pub fn set_order(&self, order: Option<Value>) -> Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut v = self.read();
+        v["order"] = order.unwrap_or(Value::Null);
+        self.write(&v)
+    }
+
+    /// Set fields of the order, where there is one.
+    pub fn patch_order(&self, fields: Value) -> Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut v = self.read();
+        let (Some(o), Some(f)) = (v["order"].as_object_mut(), fields.as_object()) else { return Ok(()) };
+        for (k, x) in f {
+            o.insert(k.clone(), x.clone());
+        }
+        self.write(&v)
+    }
+
     /// Note the channel opened from the forwarded deposit `txid`.
     pub fn set_channel(&self, txid: &str, peer: &str, funding_txid: &str) -> Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());

@@ -18,6 +18,10 @@ pub fn deposit_forward(deposit_address: &str, to: &str, expiry: i64) -> Vec<u8> 
     join(&["xbt-agentwallet-deposit-forward-v1", deposit_address, to, &expiry.to_string()])
 }
 
+pub fn funding_order(deposit_address: &str, to: &str, peer: &str, host: &str, expiry: i64) -> Vec<u8> {
+    join(&["xbt-agentwallet-funding-order-v1", deposit_address, to, peer, host, &expiry.to_string()])
+}
+
 pub fn channel_open(peer: &str, host: &str, forward_txid: &str, expiry: i64) -> Vec<u8> {
     join(&["xbt-agentwallet-channel-open-v1", peer, host, forward_txid, &expiry.to_string()])
 }

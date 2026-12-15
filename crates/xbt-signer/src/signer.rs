@@ -460,6 +460,7 @@ impl Signer {
     }
 
     pub(crate) fn set_config_live(&self, c: PolicyConfig) {
+        self.anchor.set_interval(c.anchor_interval_s as f64);
         *self.config.write().unwrap_or_else(|p| p.into_inner()) = c;
     }
 
@@ -716,7 +717,12 @@ impl Signer {
             "deposit_status" => sanitize(self.deposit_status(p)),
             "funding_address" => sanitize(self.funding_address()),
             "funding_status" => sanitize(self.funding_status()),
-            "channel_open" => {
+            "funding_order_set" => {
+                let _g = self.lock();
+                sanitize(self.funding_order_set(p))
+            }
+            "funding_order_cancel" => sanitize(self.funding_order_cancel()),
+                        "channel_open" => {
                 let _g = self.lock();
                 sanitize(self.channel_open_signed(p))
             }
@@ -810,7 +816,19 @@ impl Signer {
                 }
             }
         });
-        self.watch_step("anchor", &mut actions, |actions| {
+        self.watch_step("funding_order", &mut actions, |actions| {
+            if let Some(a) = self.funding_order_step() {
+                actions.push(a);
+            }
+        });
+                self.watch_step("approval_reset", &mut actions, |actions| {
+            match self.approval_reset_apply_due() {
+                Ok(true) => actions.push(json!({"approval_reset": "done"})),
+                Ok(false) => {}
+                Err(e) => actions.push(json!({"approval_reset": {"error": trunc(&e.msg, 200)}})),
+            }
+        });
+                self.watch_step("anchor", &mut actions, |actions| {
             if self.anchor.due() {
                 let r = self.anchor.anchor("periodic");
                 if r.get("ok") != Some(&Value::Bool(true)) || !truthy(r.get("unchanged")) {
@@ -908,6 +926,15 @@ impl Signer {
         if (expiry as f64) < self.now() {
             return json!({"ok": false, "reason": "deposit signature expired"});
         }
+        // one signature forwards once (as a sweep's: it carries an expiry and no nonce)
+        self.deposit_forward_do(&keys, &to, "human:deposit_forward_signature", &|| self.check_sig(&msg, p, expiry))
+    }
+
+    /// What [`Self::deposit_forward_signed`] does once the owner's approval is known to be good: `spend` uses
+    /// that approval up at the last moment before anything is signed (`None`: go on), and `rule` is what the
+    /// signatures are logged under.
+    fn deposit_forward_do(&self, keys: &[crate::deposit::DepositKey], to: &str, rule: &str, spend: &dyn Fn() -> Option<Value>) -> Value {
+        let to = to.to_string();
         let spk = match address_to_spk(&to, &self.hrp) {
             Ok(s) => s,
             Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
@@ -916,7 +943,7 @@ impl Signer {
         if self.ln_open.is_some() && !self.funding.is_node_address(&to) {
             return json!({"ok": false, "reason": "that is not an address your Lightning node gave the app: the deposit is forwarded only to one it did"});
         }
-        let found = match crate::deposit::scan(&*self.node, &keys) {
+        let found = match crate::deposit::scan(&*self.node, keys) {
             Ok(f) => f,
             Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
         };
@@ -930,11 +957,10 @@ impl Signer {
             Ok(t) => t,
             Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
         };
-        // one signature forwards once (as a sweep's: it carries an expiry and no nonce)
-        if let Some(d) = self.check_sig(&msg, p, expiry) {
+        if let Some(d) = spend() {
             return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
         }
-        sigaudit::set_rule("human:deposit_forward_signature");
+        sigaudit::set_rule(rule);
         let (txid, sats_out) = (tx.txid(), tx.outputs[0].value);
         // every signature the signer makes is in its log before the transaction leaves
         for (inp, (k, _)) in tx.inputs.iter().zip(&coins) {
@@ -999,7 +1025,147 @@ impl Signer {
             f
         }).collect();
         let pending = self.ln_open.as_ref().and_then(|n| n.pending().ok()).map(|p| p.len());
-        json!({"ok": true, "open_key": self.ln_open.is_some(), "open_key_error": self.ln_open_error, "forwards": forwards, "opening": pending})
+        json!({"ok": true, "open_key": self.ln_open.is_some(), "open_key_error": self.ln_open_error, "forwards": forwards, "opening": pending,
+               "order": self.funding.order()})
+    }
+
+    /// `funding_order_set`: the owner's one approval for the first deposit ([`crate::approval::funding_order_message`]).
+    /// From then on the watcher looks for the deposit, sends it to `to` (an address the node gave this signer) and
+    /// opens one channel to `peer` from it, with no further approval. It can do nothing else: the destination and
+    /// the peer are the signed ones, and only the forwarded coin funds the channel. A deposit that arrives after
+    /// `expiry` (at most [`ORDER_MAX_S`] ahead) waits for a new approval.
+    fn funding_order_set(&self, p: &Value) -> Value {
+        let g = |k: &str| str_or_empty(p.get(k)).trim().to_string();
+        let (to, peer, host) = (g("to"), g("peer").to_ascii_lowercase(), g("host"));
+        let Some(expiry) = py_int(p.get("expiry")) else { return json!({"ok": false, "reason": "bad expiry"}) };
+        if self.ln_open.is_none() {
+            return json!({"ok": false, "reason": self.ln_open_error.clone().unwrap_or_else(|| "the app has no key to open channels with".into())});
+        }
+        if crate::ln_open::hosts(&host).filter(|_| crate::ln_open::valid_pubkey(&peer)).is_none() {
+            return json!({"ok": false, "reason": "the peer is a node key (66 hex characters) and its address with a port (a few addresses, separated by commas, are tried in order)"});
+        }
+        if !self.funding.is_node_address(&to) {
+            return json!({"ok": false, "reason": "that is not an address your Lightning node gave the app: the deposit is forwarded only to one it did"});
+        }
+        let now = self.now() as i64;
+        if expiry > now + ORDER_MAX_S + 600 {
+            return json!({"ok": false, "reason": "the approval reaches too far ahead: at most 7 days"});
+        }
+        let keys = match self.deposit_keys() {
+            Ok(k) => k,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        let msg = crate::approval::funding_order_message(&keys[0].address, &to, &peer, &host, expiry);
+        if let Some(d) = self.check_sig(&msg, p, expiry) {
+            return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
+        }
+        let order = json!({"deposit_address": keys[0].address, "to": to, "peer": peer, "host": host, "expiry": expiry, "asked": now, "state": "waiting"});
+        if let Err(e) = self.funding.set_order(Some(order.clone())) {
+            return json!({"ok": false, "reason": trunc(&e.msg, 200)});
+        }
+        self.engine.audit.append(json!({"type": "funding_order", "to": order["to"], "peer": order["peer"], "host": order["host"], "expiry": expiry,
+                                        "ts": ts_value(self.now())}));
+        json!({"ok": true, "order": order})
+    }
+
+    /// `funding_order_cancel`: the order ends where it is. A deposit already sent to the node stays there, and its
+    /// channel then needs the owner's own approval (`channel_open`).
+    fn funding_order_cancel(&self) -> Value {
+        let had = self.funding.order().is_some();
+        if let Err(e) = self.funding.set_order(None) {
+            return json!({"ok": false, "reason": trunc(&e.msg, 200)});
+        }
+        if had {
+            self.engine.audit.append(json!({"type": "funding_order_cancelled", "ts": ts_value(self.now())}));
+        }
+        json!({"ok": true, "cancelled": had})
+    }
+
+    /// [`Self::funding_order_step`], for the tests of this crate's `tests/`.
+    #[doc(hidden)]
+    pub fn funding_order_step_for_test(&self) -> Option<Value> {
+        self.funding_order_step()
+    }
+
+    /// The watcher's part of a funding order: look for the deposit (not on every tick: a scan of the node's coins
+    /// is slow), forward it, and once it has a confirmation open the channel, trying again while the other node
+    /// is not ready. `Some`: what it did, for the watcher's log.
+    pub(crate) fn funding_order_step(&self) -> Option<Value> {
+        let o = self.funding.order()?;
+        let now = self.now() as i64;
+        let n = |k: &str| py_int(o.get(k)).unwrap_or(0);
+        let t = |k: &str| str_or_empty(o.get(k));
+        if o["state"] == "done" {
+            return None;
+        }
+        let _c = sigaudit::context(Some("watcher"), Some("human:funding_order"));
+        let forward = t("forward_txid");
+        if forward.is_empty() {
+            if now > n("expiry") {
+                let _ = self.funding.set_order(None);
+                self.engine.audit.append(json!({"type": "funding_order_expired", "ts": ts_value(self.now())}));
+                return Some(json!({"funding_order": "expired"}));
+            }
+            let every = if now - n("asked") < 86_400 { ORDER_SCAN_S } else { ORDER_SCAN_LATER_S };
+            if now - n("last_scan") < every {
+                return None;
+            }
+            // a deposit is found only once a block has it: no new block, nothing new to find
+            let height = self.height().ok();
+            if height.is_some() && height == py_int(o.get("last_height")).filter(|_| o.get("last_scan").is_some()) {
+                return None;
+            }
+            let _ = self.funding.patch_order(json!({"last_scan": now, "last_height": height}));
+            let keys = self.deposit_keys().ok()?;
+            // outside the lock: a scan can take minutes, and finds nothing most times
+            let found = match crate::deposit::scan(&*self.node, &keys) {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = self.funding.patch_order(json!({"last_error": trunc(&e.msg, 200)}));
+                    return None;
+                }
+            };
+            if found.is_empty() {
+                return None;
+            }
+            let r = {
+                let _g = self.lock();
+                self.deposit_forward_do(&keys, &t("to"), "human:funding_order", &|| None)
+            };
+            return Some(if r["ok"] == true {
+                let _ = self.funding.patch_order(json!({"state": "forwarded", "forward_txid": r["txid"], "sats": r["sats"], "last_error": Value::Null}));
+                json!({"funding_order": {"forwarded": r["txid"], "sats": r["sats"]}})
+            } else {
+                let _ = self.funding.patch_order(json!({"last_error": r["reason"]}));
+                json!({"funding_order": {"forward_refused": r["reason"]}})
+            });
+        }
+        // the deposit is on the node: its channel, as soon as it has a confirmation
+        let tries = n("tries");
+        if now - n("last_try") < if tries < ORDER_QUICK_TRIES { ORDER_RETRY_S } else { ORDER_RETRY_LATER_S } {
+            return None;
+        }
+        if self.funding.forward(&forward).is_some_and(|f| f.get("channel").is_some()) {
+            let _ = self.funding.patch_order(json!({"state": "done"}));
+            return None;
+        }
+        if self.forward_confirmations(&forward).unwrap_or(0) < 1 {
+            return None;
+        }
+        let node = self.ln_open.clone()?;
+        let (peer, host) = (t("peer"), t("host"));
+        let hosts = crate::ln_open::hosts(&host)?;
+        let r = {
+            let _g = self.lock();
+            self.channel_open_do(node.as_ref(), &peer, &host, &hosts, &forward, &|| None)
+        };
+        Some(if r["ok"] == true {
+            let _ = self.funding.patch_order(json!({"state": "done", "funding_txid": r["funding_txid"], "last_error": Value::Null}));
+            json!({"funding_order": {"opened": r["funding_txid"]}})
+        } else {
+            let _ = self.funding.patch_order(json!({"last_try": now, "tries": tries + 1, "last_error": r["reason"]}));
+            json!({"funding_order": {"open_waits": r["reason"]}})
+        })
     }
 
     /// `channel_open`: one private channel to `peer` (at `host`), funded with the forwarded deposit `forward_txid`
@@ -1025,6 +1191,13 @@ impl Signer {
         if (expiry as f64) < self.now() {
             return json!({"ok": false, "reason": "channel signature expired"});
         }
+        self.channel_open_do(node.as_ref(), &peer, &host, &hosts, &forward, &|| self.check_sig(&msg, p, expiry))
+    }
+
+    /// What [`Self::channel_open_signed`] does once the owner's approval is known to be good; `spend` uses it up
+    /// once the peer has been reached, before the channel is asked for.
+    fn channel_open_do(&self, node: &dyn crate::ln_open::OpenBackend, peer: &str, host: &str, hosts: &[&str], forward: &str, spend: &dyn Fn() -> Option<Value>) -> Value {
+        let (peer, host, forward) = (peer.to_string(), host.to_string(), forward.to_string());
         let Some(rec) = self.funding.forward(&forward) else {
             return json!({"ok": false, "reason": "that is not a deposit this app forwarded: a channel is opened only from one"});
         };
@@ -1051,7 +1224,7 @@ impl Signer {
                 "your Lightning node could not reach that node at {} ({}). Nothing was opened: try again in a few minutes, or choose another node.",
                 hosts.join(" or "), trunc(&e.msg, 120))}), &e);
         };
-        if let Some(d) = self.check_sig(&msg, p, expiry) {
+        if let Some(d) = spend() {
             return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
         }
         let funding_txid = match node.open(&peer, &forward, 0) {
@@ -1254,6 +1427,18 @@ pub fn mine_blocks(node: &dyn Node, n: u64) -> Result<()> {
     node.call("generatetoaddress", json!([n, addr]))?;
     Ok(())
 }
+
+/// How far ahead a funding order may reach: a deposit that arrives later waits for a new approval.
+pub const ORDER_MAX_S: i64 = 7 * 86_400;
+/// How often the watcher looks for an ordered deposit in its first day, and after it: a scan of the node's coins
+/// can take minutes, so it is not run on every tick.
+pub const ORDER_SCAN_S: i64 = 300;
+pub const ORDER_SCAN_LATER_S: i64 = 3_600;
+/// How long the watcher waits between tries to open an ordered channel: the first ones soon (the other node is
+/// often a few seconds behind the block), then now and then.
+pub const ORDER_RETRY_S: i64 = 30;
+pub const ORDER_RETRY_LATER_S: i64 = 600;
+pub const ORDER_QUICK_TRIES: i64 = 20;
 
 impl Signer {
     /// Sleep until the next watcher tick; `true` when stopping.
