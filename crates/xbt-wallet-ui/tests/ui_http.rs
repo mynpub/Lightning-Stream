@@ -741,6 +741,34 @@ fn editing_one_rule_keeps_every_section_the_form_does_not_show() {
     assert_eq!(p["tickets"]["tasks"]["films"]["budget_sats"], 700, "{p}");
 }
 
+/// A real-box run: the Setup page of the simple view offered only a key in the browser, and the PIN waited on Keys.
+#[test]
+fn the_simple_setup_offers_a_pin_first_and_returns_to_setup_with_the_step_done() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = Rig::new(json!({"human_pubkey": ""}), true);
+    let code_file = rig.root.join(".run/enroll-code");
+    let bx = start_on(rig, |c| c.enroll_code_file = Some(code_file.clone()));
+    let mut br = logged_in(&bx);
+    // every page in the menu: the browser key leads, the PIN is the other way
+    br.act("/wallet", "/advanced", &[("on", "1")]);
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("id=\"keygen\"") && setup.contains("Or approve with a PIN instead") && setup.contains("./pin-set"), "{setup}");
+    // the simple view: the PIN leads, the browser key is the other way
+    br.act("/wallet", "/advanced", &[("on", "0")]);
+    let setup = br.get("/setup").body;
+    let pin = setup.find("action=\"./pin-set\"").expect("a PIN form on Setup");
+    let key = setup.find("Or keep the approval key in this browser instead").expect("the browser key as the other way");
+    assert!(pin < key && setup.contains("name=\"back\" value=\"setup\""), "{setup}");
+    let pin_form = &setup[pin..pin + setup[pin..].find("</form>").unwrap()];
+    assert!(!pin_form.contains("name=\"code\""), "the code is read from its file on the box, not asked for: {pin_form}");
+    let r = br.act("/setup", "/pin-set", &[("back", "setup"), ("new_pin", "4821"), ("new_pin2", "4821")]);
+    assert_eq!(r.location(), "./setup");
+    assert!(br.flash_after(&r).contains("PIN set"));
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("Setup: 1 of") && setup.contains("Your PIN approves") && !setup.contains("./pin-set\""), "{setup}");
+    assert_eq!(bx.rig.call("pin_status", json!({}))["enrolled"], true);
+}
+
 #[test]
 fn enrol_and_replace_the_human_key_then_sweep_rotate_backup_and_anchor() {
     let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());

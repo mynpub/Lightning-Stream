@@ -1206,8 +1206,8 @@ impl App {
         let main = ack || self.cfg.ln.dir.join(crate::setup::MAINNET_ACK_FILE).is_file() || (!paying && connected && self.signer_chain() == "main");
         // (done, title, what it is, where to go, its button)
         let mut steps: Vec<(bool, &str, &str, String, &str)> = vec![
-            (human, "Make your approval key", "It is how you say yes to a rule change or a large payment. It stays in this browser.",
-             "./setup".into(), "Make the key")];
+            (human, "Make your approval key", "It is how you say yes to a rule change or a large payment: a PIN kept on this box, or a key in this browser.",
+             "./setup".into(), "Choose how you approve")];
         if !connected {
             steps.push((false, "Connect your Lightning node", "The app pays through your own node.", "./lightning".into(), "Connect it"));
         }
@@ -2283,7 +2283,7 @@ impl App {
     /// handed over by the browser key (the form's signature).
     fn pin_set_post(&self, ctx: &Ctx, f: &HashMap<String, String>) -> Resp {
         let g = |k: &str| f.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
-        let to = Resp::redirect("./keys#pin");
+        let to = Resp::redirect(if g("back") == "setup" { "./setup" } else { "./keys#pin" });
         if g("new_pin") != g("new_pin2") {
             self.flash(ctx, false, "The two PINs differ: type the same digits twice.");
             return to;
@@ -2310,6 +2310,24 @@ impl App {
         to
     }
 
+    /// The form that makes the box's PIN key the first approval key (no key enrolled yet), or `None` where this box
+    /// cannot (a signer without PIN support, or approvals locked by wrong PINs). `back`: the page to return to.
+    fn pin_first_form(&self, ctx: &Ctx, back: &str) -> Option<String> {
+        let st = self.pin_status();
+        if st.is_null() || st["enrolled"] == true || st["reset_needed"] == true {
+            return None;
+        }
+        self.call("pin_prepare", json!({"gate": self.pin_gate()})).ok().filter(|v| v["ok"] == true && v["needs"] == "code")?;
+        // the enrolment code is read from its file on the box; asked for only where the UI has no copy
+        let code = if self.cfg.enroll_code_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|c| !c.trim().is_empty()) { "" }
+                   else { "<label>Enrolment code (from the box's install)<input name=\"code\" autocomplete=\"off\" required></label>" };
+        Some(format!("<form method=\"post\" action=\"./pin-set\">{}<input type=\"hidden\" name=\"back\" value=\"{}\">{code}\
+            <label>PIN (4 to 8 digits)<input name=\"new_pin\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]{{4,8}}\" autocomplete=\"new-password\" required></label>\
+            <label>PIN again<input name=\"new_pin2\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]{{4,8}}\" autocomplete=\"new-password\" required></label>\
+            <button>Use a PIN for approvals</button></form><p class=\"hint\">Five wrong PINs in a row lock approvals for a while.</p>",
+            Self::csrf_input(ctx), esc(back)))
+    }
+
     /// The Keys page's PIN section: set a PIN (with the enrolment code, or handed over by the browser key), or change it.
     fn pin_section(&self, ctx: &Ctx, human: &str) -> String {
         let st = self.pin_status();
@@ -2324,9 +2342,9 @@ impl App {
         } else if st["reset_needed"] == true {
             b.push_str("<p class=\"flash bad\">Too many wrong PINs: reset the PIN from the box's own page.</p>");
         } else if human.is_empty() {
-            b.push_str(&format!("<p>Instead of a key in this browser, choose a PIN: the box keeps the approval key, sealed, and uses it only \
-                when the right PIN is typed. Five wrong PINs in a row lock approvals for a while.</p>\
-                <form method=\"post\" action=\"./pin-set\">{}{pins}<button>Use a PIN for approvals</button></form>", Self::csrf_input(ctx)));
+            b.push_str("<p>Instead of a key in this browser, choose a PIN: the box keeps the approval key, sealed, and uses it only \
+                when the right PIN is typed.</p>");
+            b.push_str(&self.pin_first_form(ctx, "keys").unwrap_or_else(|| format!("<form method=\"post\" action=\"./pin-set\">{}{pins}<button>Use a PIN for approvals</button></form>", Self::csrf_input(ctx))));
         } else {
             match self.call("pin_prepare", json!({"gate": self.pin_gate()})) {
                 Ok(v) if v["ok"] == true => {
@@ -2540,10 +2558,21 @@ impl App {
                              <p class=\"small\"><span class=\"pill good\">Password</span> {}</p><ol class=\"steps\">",
                             if self.platform.is_some() { "Not needed: you opened the app from your box's dashboard, which already asked who you are." }
                             else { "Set. You are logged out after 15 minutes without use." });
-        let key_body = if human.is_empty() {
-            format!("<p>Your approval key is how you say yes to a large payment or a change of rules. It is made and kept in this browser, \
-                     under a passphrase only you know.</p><section id=\"human-key-state\" data-enrolled=\"\"><p id=\"browser-key\" class=\"msg\"></p>{}</section>",
+        let pin_form = if human.is_empty() { self.pin_first_form(ctx, "setup") } else { None };
+        let key_body = if let (true, Some(pin)) = (human.is_empty() && self.simple(), &pin_form) {
+            // simple view: a PIN first (the box keeps the key, sealed); the key in this browser is the other way
+            format!("<p>Your approval is how you say yes to a large payment or a change of rules. Choose a PIN: the box keeps the \
+                     approval key, sealed, and uses it only when the right PIN is typed.</p>{pin}\
+                     <details><summary>Or keep the approval key in this browser instead</summary>\
+                     <section id=\"human-key-state\" data-enrolled=\"\"><p id=\"browser-key\" class=\"msg\"></p>{}</section></details>",
                     self.keygen_block(ctx, true))
+        } else if human.is_empty() {
+            format!("<p>Your approval key is how you say yes to a large payment or a change of rules. It is made and kept in this browser, \
+                     under a passphrase only you know.</p><section id=\"human-key-state\" data-enrolled=\"\"><p id=\"browser-key\" class=\"msg\"></p>{}</section>{}",
+                    self.keygen_block(ctx, true),
+                    pin_form.map(|f| format!("<details><summary>Or approve with a PIN instead</summary>{f}</details>")).unwrap_or_default())
+        } else if self.pin_approves() {
+            "<p>Your PIN approves. The key it unlocks is kept on this box, sealed.</p><p><a href=\"./keys#pin\">Change the PIN →</a></p>".to_string()
         } else {
             format!("<section id=\"human-key-state\" data-enrolled=\"{}\"><p>Made and enrolled.</p><p id=\"browser-key\" class=\"msg\"></p>\
                      <details><summary>Its public half</summary><p><code>{}</code></p></details>\
