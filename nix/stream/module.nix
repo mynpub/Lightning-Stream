@@ -63,7 +63,12 @@ let
     }
     # A seller's own page opens on ports of its own (33521-33524), which stay on loopback: through the
     # browser page they cannot be reached, so the app does not offer them ("empty: off").
-    // lib.optionalAttrs web.enable { XBT_UI_APP_PORTS = ""; };
+    // lib.optionalAttrs web.enable {
+      XBT_UI_APP_PORTS = "";
+      # every request reaches the app (on loopback) through nginx, which asks for the setup page's login
+      # first: Keys may then reset a lost approval key, after a day (an app older than that ignores it)
+      XBT_UI_BEHIND_BOX_LOGIN = "1";
+    };
   };
 
   # ---- the browser page: nginx in front of the app, behind the setup page's login ------------------
