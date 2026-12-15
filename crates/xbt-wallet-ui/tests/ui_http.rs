@@ -33,11 +33,25 @@ fn start(policy_extra: Value, witness: bool, tweak: impl FnOnce(&mut Config)) ->
     start_on(Rig::new(policy_extra, witness), tweak)
 }
 
-/// The UI in front of this rig's signer.
+/// The UI in front of this rig's signer, with every page in the menu (as the owner sets it with the Advanced
+/// switch): most tests here are of those pages. [`start_fresh`] is the box as installed: the simple view.
 fn start_on(rig: Rig, tweak: impl FnOnce(&mut Config)) -> Box_ {
+    start_with(rig, tweak, true)
+}
+
+/// The UI as installed: no view chosen yet.
+fn start_fresh(rig: Rig, tweak: impl FnOnce(&mut Config)) -> Box_ {
+    start_with(rig, tweak, false)
+}
+
+fn start_with(rig: Rig, tweak: impl FnOnce(&mut Config), every_page: bool) -> Box_ {
     let sock_path = rig.dir.path().join("signer.sock");
     let sock = xbt_signer::server::spawn(rig.s.clone(), &sock_path, false).unwrap();
     let data = tempfile::tempdir().unwrap();
+    if every_page {
+        std::fs::create_dir_all(data.path().join("ui")).unwrap();
+        std::fs::write(data.path().join("ui").join(xbt_wallet_ui::prefs::FILE), r#"{"advanced": true}"#).unwrap();
+    }
     let mut cfg = Config::for_test(sock_path, data.path().join("ui"), "127.0.0.1:0");
     tweak(&mut cfg);
     let app = App::new(cfg).unwrap();
@@ -768,6 +782,19 @@ fn a_lost_key_is_reset_after_a_day_from_keys_behind_the_box_login_and_every_page
     assert!(br.flash_after(&r).contains("Reset cancelled"));
     assert!(!br.get("/wallet").body.contains("id=\"key-reset\""));
     assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+}
+
+/// The simple view's rollout: an owner who approves with a key in the browser is offered the PIN on the Wallet
+/// page, and not once the PIN approves.
+#[test]
+fn a_browser_key_owner_is_offered_the_pin_in_the_simple_view() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start_fresh(Rig::new(json!({}), false), |_| {});
+    let mut br = logged_in(&bx);
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("id=\"pin-offer\"") && wallet.contains("./keys#pin"), "{wallet}");
+    br.act("/wallet", "/advanced", &[("on", "1")]);
+    assert!(!br.get("/wallet").body.contains("id=\"pin-offer\""), "every page: the owner chose, no nudge");
 }
 
 /// A real-box run: the Setup page of the simple view offered only a key in the browser, and the PIN waited on Keys.
@@ -6352,10 +6379,16 @@ fn the_wallet_and_the_rules_name_shops_say_what_was_paid_and_the_credit_left() {
 #[test]
 fn the_simple_view_has_four_entries_and_advanced_puts_every_page_back() {
     let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    // as installed: the simple view, for everyone (the rollout's rule), with the switch to every page
+    let fresh = start_fresh(Rig::new(json!({}), false), |c| c.sell = true);
+    let mut fb = logged_in(&fresh);
+    let home = fb.get("/wallet").body;
+    let menu = &home[home.find("id=\"site-nav\"").unwrap()..home.find("</header>").unwrap()];
+    assert!(!menu.contains(">Sell<") && home.contains("class=\"bottom-bar\""), "{menu}");
     let bx = start(json!({}), false, |c| c.sell = true);
     let mut br = logged_in(&bx);
     let menu_of = |page: &str| page[page.find("id=\"site-nav\"").unwrap()..page.find("</header>").unwrap()].to_string();
-    // as installed: every page, and the switch offers the simple view
+    // with every page chosen, the switch offers the simple view
     let before = menu_of(&br.get("/browse").body);
     assert!(before.contains(">Buy<") && before.contains(">Sell<") && before.contains(">Simple view</button>"), "{before}");
     assert!(!br.get("/browse").body.contains("class=\"bottom-bar\""));

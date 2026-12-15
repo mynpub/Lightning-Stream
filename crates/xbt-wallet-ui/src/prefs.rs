@@ -6,9 +6,9 @@ use std::path::Path;
 
 pub const FILE: &str = "ui-prefs.json";
 
-/// What a box whose owner never chose shows. Every page, until the simple view is the default for
-/// everyone (it becomes that in the release that rolls simple mode out).
-pub const ADVANCED_BY_DEFAULT: bool = true;
+/// What a box whose owner never chose shows: the simple view, for everyone, on update too (the owner's
+/// decision for the simple mode's rollout). The Advanced switch puts every page back.
+pub const ADVANCED_BY_DEFAULT: bool = false;
 
 /// The most favorites kept: a page lists them all.
 pub const MAX_FAVORITES: usize = 100;

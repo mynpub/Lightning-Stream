@@ -1295,6 +1295,16 @@ impl App {
         if approvals["human_key"] == false {
             b.push_str("<div class=\"flash warn\">No approval key yet: <a href=\"./setup\">finish the setup</a>.</div>");
         }
+        // the simple view's rollout: an owner who approves with a key in the browser is offered the PIN once it is here
+        // (its handover is one signature by that key, on Keys)
+        if approvals["human_key"] != false && self.simple() {
+            let st = self.pin_status();
+            if st["human_key"] == true && st["enrolled"] == false && st["reset_needed"] != true && st["key_reset"].is_null() && !st.is_null() {
+                b.push_str("<div class=\"flash\" id=\"pin-offer\"><p><strong>Approve with a PIN.</strong> Instead of the key in this browser, \
+                            a PIN on any device: the box keeps the key, sealed. Your current key signs the switch once.</p>\
+                            <p><a href=\"./keys#pin\">Switch to a PIN →</a></p></div>");
+            }
+        }
         if hot["hot_over_cap"] == true {
             b.push_str("<div class=\"flash warn\">This box holds more than you allowed: <a href=\"./keys\">move the extra to your own wallet</a>.</div>");
         }
