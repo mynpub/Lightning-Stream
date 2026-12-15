@@ -811,7 +811,14 @@ impl Signer {
                 }
             }
         });
-        self.watch_step("anchor", &mut actions, |actions| {
+        self.watch_step("approval_reset", &mut actions, |actions| {
+            match self.approval_reset_apply_due() {
+                Ok(true) => actions.push(json!({"approval_reset": "done"})),
+                Ok(false) => {}
+                Err(e) => actions.push(json!({"approval_reset": {"error": trunc(&e.msg, 200)}})),
+            }
+        });
+                self.watch_step("anchor", &mut actions, |actions| {
             if self.anchor.due() {
                 let r = self.anchor.anchor("periodic");
                 if r.get("ok") != Some(&Value::Bool(true)) || !truthy(r.get("unchanged")) {

@@ -745,6 +745,31 @@ fn editing_one_rule_keeps_every_section_the_form_does_not_show() {
     assert_eq!(p["tickets"]["tasks"]["films"]["budget_sats"], 700, "{p}");
 }
 
+/// A real box lost its browser key and needed a hand fix. Behind the box's own login, Keys asks for a reset that
+/// waits a day; every page says so, with a Cancel. Without that login, no reset is offered in the browser.
+#[test]
+fn a_lost_key_is_reset_after_a_day_from_keys_behind_the_box_login_and_every_page_can_cancel_it() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |_| {});
+    let mut br = logged_in(&bx);
+    assert!(!br.get("/keys").body.contains("id=\"lost-key\""), "no box login in front: no reset in the browser");
+    assert_ne!(br.act("/keys", "/approval-reset", &[("sure", "1")]).location(), "./keys");
+    assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+    let bx = start(json!({}), true, |c| c.behind_box_login = true);
+    let mut br = logged_in(&bx);
+    let keys = br.get("/keys").body;
+    assert!(keys.contains("id=\"lost-key\"") && keys.contains("one day"), "{keys}");
+    let r = br.act("/keys", "/approval-reset", &[("sure", "1")]);
+    assert!(br.flash_after(&r).contains("takes effect in one day"));
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("id=\"key-reset\"") && wallet.contains("./approval-reset-cancel"), "{wallet}");
+    assert!(!br.get("/keys").body.contains("id=\"lost-key\""), "asked once");
+    let r = br.act("/wallet", "/approval-reset-cancel", &[]);
+    assert!(br.flash_after(&r).contains("Reset cancelled"));
+    assert!(!br.get("/wallet").body.contains("id=\"key-reset\""));
+    assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+}
+
 /// A real-box run: the Setup page of the simple view offered only a key in the browser, and the PIN waited on Keys.
 #[test]
 fn the_simple_setup_offers_a_pin_first_and_returns_to_setup_with_the_step_done() {

@@ -41,6 +41,11 @@ pub const PIN_FILE: &str = "pin-approver.json";
 pub const PIN_PENDING_FILE: &str = "pin-approver-pending.json";
 /// The wrong PINs in a row and the lock they set.
 pub const PIN_TRIES_FILE: &str = "pin-tries.json";
+/// A reset of the approval key that waits ([`RESET_WAIT_S`]): when it was asked and when it takes effect.
+pub const RESET_FILE: &str = "approval-reset.json";
+/// How long a reset of the approval key asked from the box waits before it takes effect: the owner who still
+/// has the key sees it on every page and cancels it; meanwhile nothing is approved.
+pub const RESET_WAIT_S: i64 = 24 * 3600;
 /// The gate's file name, beside the enrolment code's copy for the UI.
 pub const PIN_GATE_FILE: &str = "pin-gate";
 const SEAL_AAD: &str = "xbt-signer/pin-approver/v1";
@@ -208,6 +213,8 @@ impl Signer {
             "pin_set" => self.pin_set(p),
             "pin_change" => self.pin_change(p),
             "approve_with_pin" => self.approve_with_pin(p),
+            "approval_reset_ask" => self.approval_reset_ask(p),
+            "approval_reset_cancel" => self.approval_reset_cancel(p),
             _ => return None,
         })
     }
@@ -221,7 +228,75 @@ impl Signer {
         Ok(json!({"ok": true, "set": doc.is_some(), "pubkey": pubkey, "enrolled": !pubkey.is_empty() && pubkey == human,
                   "human_key": !human.is_empty(), "failures": tries.failures,
                   "locked_until": if tries.locked(now) { json!(tries.locked_until) } else { Value::Null },
-                  "reset_needed": tries.locked_until == i64::MAX}))
+                  "reset_needed": tries.locked_until == i64::MAX, "key_reset": self.approval_reset_pending()?}))
+    }
+
+    /// The reset of the approval key that waits, if any: `{"asked", "effective"}`.
+    pub(crate) fn approval_reset_pending(&self) -> Result<Value> {
+        Ok(read_json(&self.run.join(RESET_FILE))?.unwrap_or(Value::Null))
+    }
+
+    /// `approval_reset_ask` (the app's page only, behind the box's own login): the approval key, a PIN's or a
+    /// browser's, is removed after [`RESET_WAIT_S`], so that a new one can be set with a new enrolment code.
+    /// Until then nothing is approved, and a cancel ends it. Spending within the rules in force goes on.
+    fn approval_reset_ask(&self, p: &Value) -> Result<Value> {
+        if let Some(d) = self.pin_gate_ok(p) {
+            return Ok(d);
+        }
+        let _g = self.lock();
+        if self.human_key().is_empty() {
+            return Ok(deny("human_key", "no approval key is enrolled: set one up instead"));
+        }
+        let pending = self.approval_reset_pending()?;
+        if !pending.is_null() {
+            return Ok(json!({"ok": true, "key_reset": pending}));
+        }
+        let now = self.pin_now();
+        let doc = json!({"asked": now, "effective": now + RESET_WAIT_S});
+        write_json(&self.run.join(RESET_FILE), &doc)?;
+        self.engine.audit.append(json!({"type": "approval_reset_asked", "effective": now + RESET_WAIT_S, "ts": ts_value(self.engine.now())}));
+        Ok(json!({"ok": true, "key_reset": doc}))
+    }
+
+    /// `approval_reset_cancel`: the waiting reset ends; the approval key stays and approves again.
+    fn approval_reset_cancel(&self, p: &Value) -> Result<Value> {
+        if let Some(d) = self.pin_gate_ok(p) {
+            return Ok(d);
+        }
+        let _g = self.lock();
+        match std::fs::remove_file(self.run.join(RESET_FILE)) {
+            Ok(()) => {
+                self.engine.audit.append(json!({"type": "approval_reset_cancelled", "ts": ts_value(self.engine.now())}));
+                Ok(json!({"ok": true, "cancelled": true}))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"ok": true, "cancelled": false})),
+            Err(e) => Err(err("io", format!("{RESET_FILE}: {e}"))),
+        }
+    }
+
+    /// The signer's watcher: a reset whose wait is over removes the approval key (from the policy, and the PIN
+    /// with its box key and tries) and issues a new enrolment code. True when it did.
+    pub(crate) fn approval_reset_apply_due(&self) -> Result<bool> {
+        let pending = self.approval_reset_pending()?;
+        let Some(effective) = py_int(pending.get("effective")) else { return Ok(false) };
+        if self.pin_now() < effective {
+            return Ok(false);
+        }
+        let _g = self.lock();
+        if !self.human_key().is_empty() {
+            self.set_human_pubkey_in_policy("")?;
+        }
+        let (a, b, c) = self.pin_paths();
+        for f in [a, b, c, self.run.join(RESET_FILE)] {
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(err("io", format!("{}: {e}", f.display()))),
+            }
+        }
+        self.engine.audit.append(json!({"type": "approval_reset_done", "ts": ts_value(self.engine.now())}));
+        self.issue_enroll_code()?;
+        Ok(true)
     }
 
     /// The box key a handover will enrol, made once and kept aside until [`Self::pin_set`]: its public key

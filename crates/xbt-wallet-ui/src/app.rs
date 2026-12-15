@@ -924,7 +924,33 @@ impl App {
     }
 
     pub(crate) fn page(&self, title: &str, ctx: &Ctx, body: String) -> Resp {
+        let body = format!("{}{body}", self.key_reset_banner(ctx));
         Resp::html(200, self.render(title, ctx, &body))
+    }
+
+    /// While a reset of the approval key waits: on every page, when it takes effect and a Cancel, so that an
+    /// owner who did not ask for it (or found the key again) stops it.
+    fn key_reset_banner(&self, ctx: &Ctx) -> String {
+        let st = self.pin_status();
+        let Some(at) = st["key_reset"]["effective"].as_i64() else { return String::new() };
+        format!("<div class=\"flash bad\" id=\"key-reset\"><p><strong>Your approval key will be reset {}.</strong> Until then nothing is \
+                 approved; payments within your rules go on. Then you set a new PIN or key on Setup.</p>\
+                 <form method=\"post\" action=\"./approval-reset-cancel\">{}<button>I did not ask for this, or I have my key: cancel the reset</button></form></div>",
+                esc(&format!("on {} UTC", utc(at))), Self::csrf_input(ctx))
+    }
+
+    /// Keys: a lost approval key, reset after a day (only where every request has passed the box's own login).
+    fn key_reset_section(&self, ctx: &Ctx, human: &str) -> String {
+        if human.is_empty() || !self.cfg.behind_box_login || !self.pin_status()["key_reset"].is_null() {
+            return String::new();
+        }
+        format!("<section class=\"card\" id=\"lost-key\"><h2>Lost your approval key or PIN?</h2>\
+            <p>Ask for a reset here. It takes effect after one day: until then nothing is approved, every page says so, and \
+            anyone who opens the app can cancel it. Payments within your current rules go on. After the day, set a new PIN or \
+            key on Setup; your rules stay as they are.</p>\
+            <form method=\"post\" action=\"./approval-reset\">{}<label class=\"check\"><input type=\"checkbox\" name=\"sure\" value=\"1\" required> \
+            I have lost my approval key or PIN</label><button class=\"secondary\">Reset my approval key in one day</button></form></section>",
+            Self::csrf_input(ctx))
     }
 
     pub(crate) fn csrf_input(ctx: &Ctx) -> String {
@@ -1092,6 +1118,10 @@ impl App {
             "/policy-apply" => self.policy_apply(ctx, f),
             "/api/pin-sign" => self.api_pin_sign(f),
             "/pin-set" => self.pin_set_post(ctx, f),
+            "/approval-reset" if self.cfg.behind_box_login && g("sure") == "1" => back("./keys", self.call("approval_reset_ask", json!({"gate": self.pin_gate()})),
+                &|_| "Reset asked: it takes effect in one day. Every page shows it, with a Cancel.".into()),
+            "/approval-reset-cancel" => back("./", self.call("approval_reset_cancel", json!({"gate": self.pin_gate()})),
+                &|_| "Reset cancelled. Your approval key approves again.".into()),
             "/pin-change" => {
                 if g("new_pin") != g("new_pin2") {
                     self.flash(ctx, false, "The two new PINs differ: type the same digits twice.");
@@ -2340,10 +2370,13 @@ impl App {
         if st["enrolled"] == true {
             b.push_str("<p>Your PIN approves everything that spends money. The key it unlocks is kept on this box, sealed.</p>");
             b.push_str(&format!("<form method=\"post\" action=\"./pin-change\">{}<label>Current PIN<input name=\"pin\" type=\"password\" inputmode=\"numeric\" autocomplete=\"current-password\" required></label>\
-                {}<button>Change the PIN</button></form><p class=\"hint\">Forgot it? Reset it from the box's own page (the app's Reset PIN action), then set a new one.</p>",
-                Self::csrf_input(ctx), pins.replace("PIN (4", "New PIN (4").replace("PIN again", "New PIN again")));
+                {}<button>Change the PIN</button></form><p class=\"hint\">{}</p>",
+                Self::csrf_input(ctx), pins.replace("PIN (4", "New PIN (4").replace("PIN again", "New PIN again"),
+                if self.cfg.behind_box_login { "Forgot it? Ask for a reset below (Lost your approval key or PIN?)." }
+                else { "Forgot it? On the box, stop the app and run xbt-signer pin-reset; the next start lets you set a new PIN." }));
         } else if st["reset_needed"] == true {
-            b.push_str("<p class=\"flash bad\">Too many wrong PINs: reset the PIN from the box's own page.</p>");
+            b.push_str(if self.cfg.behind_box_login { "<p class=\"flash bad\">Too many wrong PINs: ask for a reset below (Lost your approval key or PIN?).</p>" }
+                       else { "<p class=\"flash bad\">Too many wrong PINs: on the box, stop the app and run xbt-signer pin-reset.</p>" });
         } else if human.is_empty() {
             b.push_str("<p>Instead of a key in this browser, choose a PIN: the box keeps the approval key, sealed, and uses it only \
                 when the right PIN is typed.</p>");
@@ -2375,6 +2408,7 @@ impl App {
         let hot_addr = txt(hot.get("hot_address"));
         let exp = now() + SIGN_WINDOW_S;
         let mut b = self.pin_section(ctx, &human);
+        b.push_str(&self.key_reset_section(ctx, &human));
         b.push_str(&format!("<section class=\"card\" id=\"human-key-state\" data-enrolled=\"{}\"><h2>Your approval key</h2>", esc(&human)));
         b.push_str(&kv(&[("Enrolled public key", if human.is_empty() { "<span class=\"tag bad\">none</span>".into() } else { format!("<code>{}</code>", esc(&human)) })]));
         b.push_str("<p id=\"browser-key\" class=\"msg\"></p>");

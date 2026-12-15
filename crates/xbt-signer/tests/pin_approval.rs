@@ -180,3 +180,46 @@ fn pin_calls_need_the_uis_gate_where_the_box_gives_the_ui_one() {
     assert_eq!(rig.call("pin_status", json!({}))["failures"], 0, "a call without the gate tries no PIN");
     assert_eq!((signed["ok"].as_bool(), done["ok"].as_bool()), (Some(true), Some(true)), "{signed} {done}");
 }
+
+/// A lost approval key (a real box lost its browser key): a reset asked from the box waits a day, during which
+/// nothing is approved and a cancel ends it; then the key goes and a new one is set with a new enrolment code.
+#[test]
+fn a_reset_of_a_lost_key_waits_a_day_approves_nothing_meanwhile_and_can_be_cancelled() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = Rig::new(json!({}), false);
+    let reset = rig.root.join(".run/approval-reset.json");
+    let sign = |rig: &Rig| {
+        let mut pol = rig.call("policy_get", json!({}))["policy"].clone();
+        pol["max_per_tx_sats"] = (pol["max_per_tx_sats"].as_i64().unwrap_or(1000) + 1).into();
+        let p = rig.call("policy_prepare", json!({"policy": pol}));
+        let msg = hex::decode(p["message_hex"].as_str().unwrap()).unwrap();
+        rig.call("policy_set", json!({"text": p["text"], "prev_sha256": p["prev_sha256"], "expiry": p["expiry"], "signature": sign_human(&msg)}))
+    };
+    let asked = rig.call("approval_reset_ask", json!({}));
+    assert_eq!(asked["ok"], true, "{asked}");
+    let effective = asked["key_reset"]["effective"].as_i64().unwrap();
+    assert!(effective - now() > 23 * 3600, "{asked}");
+    assert_eq!(rig.call("pin_status", json!({}))["key_reset"]["effective"], effective);
+    assert_eq!(sign(&rig)["rule"], "key_reset_pending", "the current key approves nothing while a reset waits");
+    // the owner who still has the key cancels it, and the key approves again
+    assert_eq!(rig.call("approval_reset_cancel", json!({}))["cancelled"], true);
+    assert_eq!(sign(&rig)["ok"], true);
+    assert!(rig.call("pin_status", json!({}))["key_reset"].is_null());
+    // asked again; before the day is over the watcher leaves the key
+    rig.call("approval_reset_ask", json!({}));
+    rig.s.watch_tick();
+    assert!(!rig.s.human_key().is_empty());
+    // the day is over (the reset file as it was written, its end moved back)
+    std::fs::write(&reset, json!({"asked": now() - 86_400, "effective": now() - 1}).to_string()).unwrap();
+    rig.s.watch_tick();
+    assert!(rig.s.human_key().is_empty(), "the key is gone");
+    assert!(!reset.exists());
+    assert_eq!(rig.call("policy_get", json!({}))["policy"]["human_pubkey"], "");
+    // a new PIN is set with the new enrolment code, and it approves
+    enrol_with_code(&rig, "2468");
+    assert_eq!(policy_change_with_pin(&rig, "2468", &json!({})).1["ok"], true);
+    let hist = rig.call("history", json!({"limit": 200}))["events"].clone();
+    for t in ["approval_reset_asked", "approval_reset_cancelled", "approval_reset_done"] {
+        assert!(hist.as_array().unwrap().iter().any(|e| e["type"] == t), "{t}");
+    }
+}

@@ -234,6 +234,10 @@ impl Signer {
         if human.is_empty() {
             return Some(deny("human_key", "no human key is enrolled: run the setup first"));
         }
+        // a reset of the approval key waits: nothing is approved until it is cancelled or done
+        if self.approval_reset_pending().map(|v| !v.is_null()).unwrap_or(true) {
+            return Some(deny("key_reset_pending", "a reset of the approval key is waiting: cancel it to approve with the current key"));
+        }
         let sig = x2b(&str_or_empty(p.get("signature"))).unwrap_or_default();
         if sig.is_empty() || !verify(&human, msg, &sig) {
             return Some(deny("human_sig", "missing or invalid human signature"));
