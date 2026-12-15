@@ -74,6 +74,10 @@ let
       # through, and replaces any such header a browser sends: the app then takes the request as the
       # owner's, with no password of its own (an app older than that ignores it)
       XBT_UI_PROXY_LOGIN_TOKEN_FILE = proxyLoginInContainer;
+    }
+    # Add money asks, once, that the wallet's 24 words are written down, and links the page that shows them
+    // lib.optionalAttrs (web.enable && web.seedFile != null) {
+      XBT_UI_SEED_PAGE = "/_box/seed";
     };
   } (lib.optionalAttrs web.enable {
     services.ui.volumes = [ "${proxyLoginToken}:${proxyLoginInContainer}:ro" ];
