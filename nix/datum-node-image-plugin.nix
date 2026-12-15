@@ -19,6 +19,8 @@
   services.lightning-stream = {
     enable = lib.mkDefault true;
     pull = lib.mkDefault true;
+    # the image's plugin loader comes with the setup page's /api/session (204 or 401)
+    web.sessionCheckPath = lib.mkDefault "/api/session";
   };
 
   services.tor = {

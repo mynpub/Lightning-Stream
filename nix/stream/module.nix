@@ -52,7 +52,7 @@ let
   notPinned = lib.filter (ref: !lib.hasInfix ref composeText) (lib.attrValues images);
 
   # ---- NixOS-specific texts the UI shows (the compose file's say "docker compose ...") -----------------
-  override = (pkgs.formats.yaml { }).generate "lightning-stream-nixos.yml" {
+  override = (pkgs.formats.yaml { }).generate "lightning-stream-nixos.yml" (lib.recursiveUpdate {
     services.ui.environment = {
       XBT_UI_RESTART_HINT =
         if web.enable then
@@ -68,8 +68,14 @@ let
       # every request reaches the app (on loopback) through nginx, which asks for the setup page's login
       # first: Keys may then reset a lost approval key, after a day (an app older than that ignores it)
       XBT_UI_BEHIND_BOX_LOGIN = "1";
+      # nginx adds X-XBT-Proxy-Login: <this file's secret> to every request the setup page's login let
+      # through, and replaces any such header a browser sends: the app then takes the request as the
+      # owner's, with no password of its own (an app older than that ignores it)
+      XBT_UI_PROXY_LOGIN_TOKEN_FILE = proxyLoginInContainer;
     };
-  };
+  } (lib.optionalAttrs web.enable {
+    services.ui.volumes = [ "${proxyLoginToken}:${proxyLoginInContainer}:ro" ];
+  }));
 
   # ---- the browser page: nginx in front of the app, behind the setup page's login ------------------
   web = cfg.web;
@@ -78,6 +84,9 @@ let
   wizardPortText = lib.optionalString (wizardPort != 443) ":${toString wizardPort}";
   webUnit = "lightning-stream-web";
   webRun = "/run/${webUnit}";
+  # the secret nginx shows the app (made once, kept; only root on the host and the app's container read it)
+  proxyLoginToken = "${secrets}/proxy-login-token";
+  proxyLoginInContainer = "/run/xbt-proxy-login-token";
   webCred = "/run/credentials/${webUnit}.service";
   uiPasswordSource = if cfg.ui.passwordFile == null then "${secrets}/ui-password" else cfg.ui.passwordFile;
 
@@ -206,9 +215,10 @@ let
         location = /_box/check {
           internal;
           auth_request off;
-          # an authenticated page of the setup page: 200 with a valid session, a redirect to its
+          # /api/session answers 204 or 401 (no redirect); an older setup page has none, so the
+          # default asks an authenticated page instead: 200 with a valid session, a redirect to its
           # login without one (made a 401 below)
-          proxy_pass https://127.0.0.1:${toString wizardPort}/api/update-status;
+          proxy_pass https://127.0.0.1:${toString wizardPort}${web.sessionCheckPath};
           proxy_method GET;
           proxy_pass_request_body off;
           proxy_set_header Content-Length "";
@@ -222,7 +232,7 @@ let
           error_page 301 302 303 307 308 = @ls_denied;
           proxy_cache ls_auth;
           proxy_cache_key $cookie_session;
-          proxy_cache_valid 200 30s;
+          proxy_cache_valid 200 204 30s;
           proxy_no_cache $ls_no_session;
           proxy_cache_bypass $ls_no_session;
           proxy_ignore_headers Cache-Control Expires Set-Cookie;
@@ -274,6 +284,9 @@ let
     # The browser sends the setup page's cookies here too (a cookie is not kept to one port): the app
     # gets its own cookie only, as the setup page's proxy on 7443 drops its cookies before the gateway.
     proxy_set_header Cookie "xbtui=$cookie_xbtui";
+    # X-XBT-Proxy-Login: <secret>, written at start (the secret is not in the store). Set here, so a
+    # header of that name from the browser never reaches the app.
+    include ${webRun}/proxy-login.conf;
     proxy_buffering off;
     proxy_read_timeout 300s;
     client_max_body_size 64m;
@@ -283,12 +296,30 @@ let
   webPrepare = pkgs.writeShellScript "lightning-stream-web-prepare" ''
     set -euo pipefail
     PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+    ${makeProxyLoginToken}
+    owner=$(stat -c %u ${webRun})
+    ( umask 077
+      printf 'proxy_set_header X-XBT-Proxy-Login "%s";\n' "$(tr -d '\n' < ${proxyLoginToken})" > ${webRun}/proxy-login.conf )
+    chown "$owner" ${webRun}/proxy-login.conf
     rm -f ${webRun}/seed.txt
     ${lib.optionalString (web.seedFile != null) ''
       if [ -s ${lib.escapeShellArg web.seedFile} ]; then
         install -m 0400 -o "$(stat -c %u ${webRun})" ${lib.escapeShellArg web.seedFile} ${webRun}/seed.txt
       fi
     ''}
+  '';
+
+  # The proxy's login secret: made once, letters and digits only (it goes into an nginx string). 0444 in
+  # the root-only secrets dir: no other host user reaches it; the bind mount gives it to the app's
+  # container alone, whatever user the app runs as.
+  makeProxyLoginToken = ''
+    mkdir -p ${secrets}
+    chmod 0700 ${secrets}
+    if ! [ -s ${proxyLoginToken} ]; then
+      head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > ${proxyLoginToken}.tmp
+      mv ${proxyLoginToken}.tmp ${proxyLoginToken}
+    fi
+    chmod 0444 ${proxyLoginToken}
   '';
 
   # made once, kept across restarts and rebuilds
@@ -443,6 +474,9 @@ let
 
   start = pkgs.writeShellScript "lightning-stream-start" ''
     set -euo pipefail
+    ${lib.optionalString web.enable ''
+      ( PATH=${lib.makeBinPath [ pkgs.coreutils ]}; ${makeProxyLoginToken} )
+    ''}
     ${writeEnv}
     ${compose} config -q
     ${lib.optionalString cfg.pull "${compose} --profile setup pull -q"}
@@ -571,6 +605,12 @@ in
         type = types.str;
         default = "/var/lib/node-wizard";
         description = "Where the setup page keeps tls.crt and tls.key (read as systemd credentials, not copied to disk).";
+      };
+      sessionCheckPath = mkOption {
+        type = types.str;
+        default = "/api/update-status";
+        example = "/api/session";
+        description = "The setup page's path nginx asks whether a browser is logged in. /api/session (204 or 401) where the setup page has it (the image's plugin list does); the default, any authenticated page, works with older setup pages.";
       };
       seedFile = mkOption {
         type = types.nullOr types.str;
