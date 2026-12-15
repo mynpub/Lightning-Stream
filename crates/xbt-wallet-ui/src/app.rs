@@ -1392,7 +1392,10 @@ impl App {
                                                                        Some("needs_human") => "Asked for your approval".into(), v => format!("Decision: {}", v.unwrap_or("")) },
                     Some("ticket_over_cap") => "A seller charged past the limit".into(),
                     Some("ticket_seller_fault") => "A seller broke the rules: stopped".into(),
-                    Some(t) => { let t = t.replace('_', " "); let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }
+                    Some(t) => match ticket_words(t) {
+                        Some(w) => w.to_string(),
+                        None => { let t = t.replace('_', " "); let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }
+                    },
                     None => String::new(),
                 };
                 // a ticket's row has its amount too (0.2.1 showed none). A settled payment: what was paid, as its settled record says,
@@ -2714,6 +2717,35 @@ pub(crate) fn refusal_words(e: &Value) -> Option<(String, String)> {
     Some(("Not paid".into(), if plain.starts_with("Your node said:") { format!("The wallet did not pay. {reason}") } else { format!("Not paid. {plain}") }))
 }
 
+/// Events of a paid connection that are its bookkeeping, not something a person acts on or pays: left out of Activity
+/// (the Records page keeps the signed ones).
+const TICKET_BOOKKEEPING: [&str; 13] = ["ticket_open", "ticket_lock", "ticket_release", "ticket_stop", "ticket_offer_passed", "ticket_route_waited",
+    "ticket_session_again", "ticket_resumed", "ticket_resume_skipped", "ticket_prepaid_shown", "ticket_paid_first_met", "ticket_cap_full_kept",
+    "ticket_retired"];
+
+/// A ticket event's row in Activity, in words; `None`: the event's own name, made readable.
+pub(crate) fn ticket_words(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "ticket_hold" => "Paused paying this shop for a while",
+        "ticket_failed" => "A payment to the shop failed: nothing was paid",
+        "ticket_answer_given_up" => "Stopped waiting for the shop's answer",
+        "ticket_credit_given_up" => "Credit with the shop given up",
+        "ticket_prepaid_given_up" => "A ticket paid ahead was given up",
+        "ticket_cancel_asked" => "Asked the shop to cancel a ticket",
+        "ticket_interim_fault" | "ticket_interim_undercount" => "The shop's running count was wrong",
+        "ticket_prepay_overdue" => "A payment ahead is overdue",
+        "ticket_prepay_pending" => "A payment ahead is still on its way",
+        "ticket_prepay_unanswered" => "The shop did not answer a payment ahead",
+        "ticket_recovered" => "A payment found again after a restart",
+        "ticket_slot_failure" => "Your node had no room for another payment: paying in smaller steps",
+        "ticket_start_failed" => "Paying the shop could not start",
+        "ticket_outage_round" => "Your node could not be reached for a moment",
+        "ticket_paid_first" => "Paid first, as the shop asks",
+        "lottery_open" => "Entered a draw",
+        _ => return None,
+    })
+}
+
 /// Whether the wallet's event `e` is a row of Recent activity, among `all` the page read. Left out: a reservation's
 /// bookkeeping (its booking made what was paid), the signer's start (no shop to name), a prepaid ticket's booking and
 /// payment where the reservation and the exact Paid row of the same payment say them (0.2.6 showed both, rounded and exact).
@@ -2721,6 +2753,8 @@ pub(crate) fn activity_row(e: &Value, all: &[Value]) -> bool {
     let hash = e["payment_hash"].as_str().unwrap_or("");
     match e["type"].as_str() {
         Some("ln_amend" | "ticket_start") => false,
+        // a paid connection's own bookkeeping: its Reserved and Paid rows say what it cost (a real box showed "Ticket lock")
+        Some(t) if TICKET_BOOKKEEPING.contains(&t) => false,
         Some("ticket_prepay") if !hash.is_empty() => !all.iter().any(|x| x["type"] == "commit" && x["txid"].as_str() == Some(&format!("ticket:{hash}"))),
         Some("ticket_prepaid") if !hash.is_empty() => {
             !all.iter().any(|x| matches!(x["type"].as_str(), Some("ticket_settled" | "ln_settled")) && x["payment_hash"].as_str() == Some(hash))
@@ -3537,6 +3571,20 @@ mod handson_0202_tests {
         for k in ["ticket_settled", "ticket_prepay", "ticket_release", "ln_payment", "lottery_win_pay", "human_sweep"] {
             assert!(!kind_words(k).contains('_'), "{k}");
         }
+    }
+}
+
+#[cfg(test)]
+mod activity_word_tests {
+    use super::*;
+
+    #[test]
+    fn a_paid_connection_s_bookkeeping_is_not_a_row_and_its_other_events_are_in_words() {
+        let all = vec![json!({"type": "ticket_lock", "session": "s"}), json!({"type": "ticket_open"}), json!({"type": "ticket_hold"})];
+        assert!(!activity_row(&all[0], &all) && !activity_row(&all[1], &all));
+        assert!(activity_row(&all[2], &all));
+        assert_eq!(ticket_words("ticket_hold"), Some("Paused paying this shop for a while"));
+        assert_eq!(ticket_words("ticket_lock"), None);
     }
 }
 
