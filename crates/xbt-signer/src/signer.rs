@@ -1056,7 +1056,10 @@ impl Signer {
         }
         let funding_txid = match node.open(&peer, &forward, 0) {
             Ok(t) => t,
-            Err(e) => return crate::ln::node_said(json!({"ok": false, "reason": format!("the Lightning node did not open the channel: {}", trunc(&e.msg, 300))}), &e),
+            // the other node's refusal is often a matter of seconds (it has not yet seen the block the deposit
+            // confirmed in): said in plain words, with its own message beside it as the node's word
+            Err(e) => return crate::ln::node_said(json!({"ok": false, "retry": true, "reason":
+                "the connection did not open this time. Nothing was opened and your sats are still on your Lightning node: wait a minute and approve again."}), &e),
         };
         let kept = self.funding.set_channel(&forward, &peer, &funding_txid).err().map(|e| e.msg);
         self.engine.audit.append(json!({"type": "channel_open", "peer": peer, "host": host, "from": forward, "sats": rec["sats"], "txid": funding_txid,

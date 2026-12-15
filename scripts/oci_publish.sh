@@ -1,12 +1,12 @@
 #!/bin/bash
-# Publish the images the Umbrel apps and the StartOS packages run to GitHub's container registry, as
+# Publish the images the Umbrel apps and the StartOS packages run to the project's container registry, as
 # multi-platform images, and record their digests so the packages pin them:
 #   xbt-init, xbt-signer, xbt-anchor-witness, xbt-wallet-mcp, xbt-wallet-ui, xbt-gateway, lightning-stream,
 #   xbt-hashlink
 #   xbt-stream-relay
 #   xbt-vpn
 #   xbt-datum-gateway (the Stream Gateway, DATUM-compatible)
-#   -> ghcr.io/awokenlazarus/<image>:<version>-<commit>, for linux/amd64, linux/arm64 and linux/arm/v7
+#   -> git.lazarus-xbt.xyz/awokenlazarus/<image>:<version>-<commit>, for linux/amd64, linux/arm64 and linux/arm/v7
 #
 # The build is scripts/oci_build.sh's (static musl binaries, cargo --locked, release, FROM scratch, the same
 # platforms, labels and SOURCE_DATE_EPOCH): with --push it writes and inspects the OCI archives as always,
@@ -20,18 +20,18 @@
 # refused. There is no `latest`: the packages pin a digest, and a moving tag would only invite pulling
 # something else. The tree must be clean, so no -dirty image is published.
 #
-# Login: docker must be logged in to the registry with a token that may write packages (on ghcr.io, for a
-# personal account: a classic token with write:packages), for example
-#   printf '%s' "$TOKEN" | docker login ghcr.io -u USER --password-stdin
-# A package GitHub creates on the first push is private: make it public in its settings (packaging/README.md,
-# "Images").
+# Login: docker must be logged in to the registry with a token that may write packages (on Forgejo, a token with
+# write:package for a member of the organisation), for example
+#   printf '%s' "$TOKEN" | docker login git.lazarus-xbt.xyz -u USER --password-stdin
+# The organisation's packages are public, so boxes pull without signing in. Every layer must stay under
+# 100 MB: the registry's public address passes through a proxy that refuses larger request bodies.
 #
-#   scripts/oci_publish.sh [--skip-cargo] [--registry ghcr.io/OWNER] [--no-pin]
+#   scripts/oci_publish.sh [--skip-cargo] [--registry HOST/OWNER] [--no-pin]
 # --skip-cargo reuses the binaries in $CARGO_TARGET_DIR (oci_build.sh refuses any that name a host path).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-REGISTRY=ghcr.io/awokenlazarus
+REGISTRY=git.lazarus-xbt.xyz/awokenlazarus
 SKIP=()
 PIN=1
 while [ $# -gt 0 ]; do
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
     --registry) REGISTRY=${2%/}; shift ;;
     --no-pin) PIN=0 ;;
     --only) ONLY=$2; shift ;;
-    *) echo "usage: $0 [--skip-cargo] [--registry ghcr.io/OWNER] [--no-pin] [--only IMAGE[,IMAGE...]]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--skip-cargo] [--registry HOST/OWNER] [--no-pin] [--only IMAGE[,IMAGE...]]" >&2; exit 2 ;;
   esac
   shift
 done

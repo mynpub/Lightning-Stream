@@ -692,6 +692,14 @@ impl App {
     }
 
     /// The simple view is on: four entries in the menu, the pages said for someone who buys.
+    /// Why the node cannot pay yet: the signer's reason in plain words, and where it is fixed. A bare "See why"
+    /// left a new owner with an open channel and no idea that the rules were the missing step.
+    fn why_not_ready(ln: &Value) -> String {
+        let why = crate::setup::plain_reason(&txt(ln.get("reason").or(ln.get("config_error"))));
+        if why.trim().is_empty() { "<a href=\"./lightning\">See why</a>".into() }
+        else { format!("{} <a href=\"./lightning\">Fix it</a>", esc(&why)) }
+    }
+
     pub(crate) fn simple(&self) -> bool {
         self.cfg.role == Role::Wallet && !self.prefs().advanced
     }
@@ -1170,7 +1178,7 @@ impl App {
         } else if ack {
             "<span class=\"pill warn\">One last step</span> Confirm that the app may pay with real money. <a href=\"./lightning#ack\">Start paying</a>".into()
         } else if connected {
-            "<span class=\"pill warn\">Not ready</span> Your Lightning node is connected but cannot pay yet. <a href=\"./lightning\">See why</a>".into()
+            format!("<span class=\"pill warn\">Not ready</span> Your Lightning node is connected but cannot pay yet. {}", Self::why_not_ready(&ln))
         } else {
             "<span class=\"pill warn\">Not connected</span> Connect your Lightning node to pay for services. <a href=\"./lightning\">Connect it</a>".into()
         };
@@ -1272,7 +1280,7 @@ impl App {
         let ready = ln["ready"] == true && ln["real_money_ack_needed"] != true;
         b.push_str("<section class=\"grid\"><div class=\"card\"><h2>Lightning</h2>");
         b.push_str(&kv(&[("Can send now", crate::pay_feedback::spendable_sats(&ln).map(|c| format!("about {}", money(c))).unwrap_or_else(|| "not known".into())),
-                         ("Status", if ready { "<span class=\"pill good\">Ready to pay</span>".into() } else { "<span class=\"pill warn\">Not ready</span> <a href=\"./lightning\">See why</a>".into() })]));
+                         ("Status", if ready { "<span class=\"pill good\">Ready to pay</span>".into() } else { format!("<span class=\"pill warn\">Not ready</span> {}", Self::why_not_ready(&ln)) })]));
         // the simple view: what can be spent, favorite shops, and where to go; the coins on chain and the rest are behind Advanced
         if self.simple() {
             b.push_str("<p class=\"small\">This is what you can spend in shops right now, within your <a href=\"./limits\">limits</a>.</p></div></section>");
@@ -3500,5 +3508,22 @@ mod handson_0202_tests {
         for k in ["ticket_settled", "ticket_prepay", "ticket_release", "ln_payment", "lottery_win_pay", "human_sweep"] {
             assert!(!kind_words(k).contains('_'), "{k}");
         }
+    }
+}
+
+#[cfg(test)]
+mod not_ready_tests {
+    use super::*;
+
+    /// A box with an open channel and unsigned rules said "Not ready. See why" and nothing else (a real-box
+    /// run, 2026-12-12): the missing step is now named where the owner is looking.
+    ///
+    /// FAILS with the bare link: the rules are not mentioned.
+    #[test]
+    fn not_ready_names_the_missing_step() {
+        let rules = App::why_not_ready(&json!({"ready": false, "reason": "Lightning rail is off in this policy (ln.enabled)"}));
+        assert!(rules.contains("starter rules") && rules.contains("href=\"./lightning\""), "{rules}");
+        let odd = App::why_not_ready(&json!({"ready": false, "reason": "<b>x</b>"}));
+        assert!(odd.contains("&lt;b&gt;") && !odd.contains("<b>"), "the node's words are escaped: {odd}");
     }
 }

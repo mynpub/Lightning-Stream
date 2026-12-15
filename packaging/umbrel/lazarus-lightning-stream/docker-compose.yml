@@ -90,7 +90,7 @@ services:
       APP_PORT: 8482
 
   init:
-    image: ghcr.io/awokenlazarus/xbt-init:0.1.0-580735448807@sha256:39fcee915347ed888ed5d48b9a00ca52ad9f0f7f26311dde31c9737bd34cbfa3
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-3a5490f4ddc4@sha256:f6fa4c7f1b40fcfedb610525f5ccf58f084afbe398f62243006fdee8952dc2b2
     user: "0:0"
     restart: "no"
     network_mode: none
@@ -115,7 +115,7 @@ services:
 
   witness:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-anchor-witness:0.1.0-580735448807@sha256:293c3a72ed84b2644e3ee3bf3142c7338bf3a5b250684031d6529a8817ea5ad1
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-3a5490f4ddc4@sha256:569de12d1ec88e11d490c2a998ef4e247e77b5feda2b7f844e89da3086fdfbdb
     network_mode: none
     stop_grace_period: 30s
     volumes:
@@ -124,7 +124,7 @@ services:
 
   signer:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-signer:0.1.0-580735448807@sha256:a8e75c83c0d87567e84844a9362a41236b18697fae52a0b7b6896d4f020c8519
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-3a5490f4ddc4@sha256:ed488c3c30f01dc702cac1937460ad819bdb97ebdb16a4b0e3b5fb8febd426f7
     entrypoint: ["/usr/bin/xbt-supervise", "--watch", "/data/run/ln/rail.macaroon", "--watch", "/data/lightning/tls.cert", "--", "/usr/bin/xbt-signer"]
     stop_grace_period: 1m
     environment:
@@ -156,7 +156,7 @@ services:
 
   mcp:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-wallet-mcp:0.1.0-580735448807@sha256:4fd1d9cc529b657b72cfcc71e31148ba78cfe3f9411185782ed5319cd30bd5a1
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-3a5490f4ddc4@sha256:27b4d8490468a6c8a4bbee8e4b09099f3445ab16a48b1b4297c1a5ed01db3ce4
     stop_grace_period: 30s
     environment:
       # an over-threshold payment waits this long for the owner's approval in the UI
@@ -177,7 +177,7 @@ services:
 
   ui:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-wallet-ui:0.1.0-580735448807@sha256:148ab3745626c21e651f52b47a6cb91318247b7483b452db600f7b4cc73a2f56
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-3a5490f4ddc4@sha256:fd4a2180e93d8a94c4cbdb59ebe75da1a83ff13163d4ecde8ed1c853d91b07f2
     stop_grace_period: 15s
     ports:
       # sellers' own web pages, framed by the app's page on the same host (umbreld proxies the page itself)
@@ -301,7 +301,7 @@ services:
   # network of this app's own could not hold another app's container (no narrower network to give it).
   node-keys-bake:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-wallet-ui:0.1.0-580735448807@sha256:148ab3745626c21e651f52b47a6cb91318247b7483b452db600f7b4cc73a2f56
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-3a5490f4ddc4@sha256:fd4a2180e93d8a94c4cbdb59ebe75da1a83ff13163d4ecde8ed1c853d91b07f2
     command: ["node-keys"]
     user: "1000:1000"
     restart: "no"
@@ -332,7 +332,7 @@ services:
   # key id, removes it from the hand-over, and exits once every key is in place.
   node-keys:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-wallet-ui:0.1.0-580735448807@sha256:148ab3745626c21e651f52b47a6cb91318247b7483b452db600f7b4cc73a2f56
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-3a5490f4ddc4@sha256:fd4a2180e93d8a94c4cbdb59ebe75da1a83ff13163d4ecde8ed1c853d91b07f2
     command: ["node-keys"]
     restart: "no"
     # it only moves files: no network at all (the node's address below is only what the tool asks for)
@@ -352,7 +352,7 @@ services:
 
   connector:
     <<: *service
-    image: ghcr.io/awokenlazarus/lightning-stream:0.1.0-580735448807@sha256:b5676ac66a7bb0335aa3777d1a650a2988ea1ae4f5dc5c96bfbc81bc0c293d26
+    image: git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-3a5490f4ddc4@sha256:871e2202ca61739bc863625cf0ce61719691f6faf61440b4722b7b68553e0569
     network_mode: "service:ui"
     stop_grace_period: 15s
     depends_on:
@@ -387,7 +387,7 @@ services:
 
   gateway:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-gateway:0.1.0-580735448807@sha256:b9b4606dc86db37013b03932a64eb4ec825474d4af9ef470e130bfabea7a2293
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-3a5490f4ddc4@sha256:3b04319b2c97134df5249b5acdf33e70da583d15facaf33261b42e254a8200fc
     # each held ticket is followed on its own connection to the node; a stop cancels nothing.
     # the image starts the gateway only once run/gateway/config.json exists, and publishes no host port
     stop_grace_period: 30s
@@ -398,7 +398,7 @@ services:
 
   hasher:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-hashlink:0.1.0-580735448807@sha256:0317801dae49a4402003360fc792d8230a2d88cd4dff2c62173786aa70234c36
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-3a5490f4ddc4@sha256:d843456656e82747c1b8bfa4b596376530cecd919de09a6b6ae5a206fecf9ce3
     stop_grace_period: 15s
     command: ["hasher", "--key", "/data/hashrate/link.key", "--nostr-key", "/data/hashrate/nostr.key",
               "--miners", "0.0.0.0:23340", "--link", "0.0.0.0:23341", "--slices", "0.0.0.0:23344",
@@ -418,7 +418,7 @@ services:
 
   renter:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-hashlink:0.1.0-580735448807@sha256:0317801dae49a4402003360fc792d8230a2d88cd4dff2c62173786aa70234c36
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-3a5490f4ddc4@sha256:d843456656e82747c1b8bfa4b596376530cecd919de09a6b6ae5a206fecf9ce3
     stop_grace_period: 15s
     depends_on:
       init:
@@ -449,7 +449,7 @@ services:
   # on loopback and exits when it stops answering; restart: on-failure then starts it in the renter's new one.
   datum:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-datum-gateway:0.1.0-580735448807@sha256:8cd4d88f2165388651e6305f1d0471c7ceb1636f33b4caaa033300b69553667e
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-3a5490f4ddc4@sha256:0fecdf08511b25407c5363f6be6b3808d2c775ee3be4d876a1978fe496c111d4
     network_mode: "service:renter"
     stop_grace_period: 20s
     depends_on:
@@ -477,7 +477,7 @@ services:
   # offered; it restarts itself when they change.
   vpn:
     <<: *service
-    image: ghcr.io/awokenlazarus/xbt-vpn:0.1.0-580735448807@sha256:02c3d7d67008f46250a61d4ef6f76899d5d3ece6a22f5d6e2d5c88b5fd1ac749
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-3a5490f4ddc4@sha256:bbb839662176cfc4a33aaaa2d5a1aee7c534d3cecee17322d52a60a2014c1d5c
     stop_grace_period: 10s
     environment:
       XBT_VPN_NOSTR_RELAYS: wss://relay.lazarus-xbt.xyz,wss://relay.kilombino.com,wss://relay.damus.io,wss://nos.lol
