@@ -50,7 +50,7 @@ fn start_with(rig: Rig, tweak: impl FnOnce(&mut Config), every_page: bool) -> Bo
     let data = tempfile::tempdir().unwrap();
     if every_page {
         std::fs::create_dir_all(data.path().join("ui")).unwrap();
-        std::fs::write(data.path().join("ui").join(xbt_wallet_ui::prefs::FILE), r#"{"advanced": true}"#).unwrap();
+        std::fs::write(data.path().join("ui").join(xbt_wallet_ui::prefs::FILE), r#"{"advanced": true, "seed_written": true}"#).unwrap();
     }
     let mut cfg = Config::for_test(sock_path, data.path().join("ui"), "127.0.0.1:0");
     tweak(&mut cfg);
@@ -6660,6 +6660,30 @@ fn with_the_open_key_add_money_moves_the_deposit_and_opens_the_connection() {
     assert!(br.flash_after(&r).contains("Your connection is opening"), "{}", r.body);
     let done = br.get("/add-money").body;
     assert!(done.contains("your connection is opening") && !done.contains("data-sign=\"channel\""), "{done}");
+}
+
+/// A box as installed: Add money first asks for the 24 words to be written down, once, with the box's own page
+/// that shows them; no address is shown before the tick.
+///
+/// FAILS before: an owner could fund the box without ever seeing the words.
+#[test]
+fn add_money_opens_once_the_24_words_are_written_down() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start_fresh(Rig::new(json!({}), false), |c| c.seed_page = Some("/_box/seed".into()));
+    let mut br = logged_in(&bx);
+    let addr = bx.rig.call("deposit_status", json!({}))["address"].as_str().unwrap().to_string();
+    let page = br.get("/add-money").body;
+    assert!(page.contains("id=\"seed-step\"") && page.contains("href=\"/_box/seed\"") && !page.contains(&addr), "{page}");
+    // not without the tick
+    assert_eq!(br.act("/add-money", "/seed-written", &[]).location(), "./add-money");
+    assert!(br.get("/add-money").body.contains("id=\"seed-step\""));
+    br.act("/add-money", "/seed-written", &[("written", "1")]);
+    let page = br.get("/add-money").body;
+    assert!(!page.contains("id=\"seed-step\"") && page.contains(&addr), "asked once: {page}");
+    // a box with no such page says where the words are
+    let other = start_fresh(Rig::new(json!({}), false), |c| c.seed_hint = Some("Open Lightning Fork on your Umbrel, then Settings, Recovery words.".into()));
+    let mut br = logged_in(&other);
+    assert!(br.get("/add-money").body.contains("Open Lightning Fork on your Umbrel"));
 }
 
 /// One approval on Add money, before anything is sent: the box then finds the deposit, moves it and opens the

@@ -19,11 +19,13 @@ pub struct Prefs {
     pub advanced: bool,
     /// Favorite shops, by origin, in the order they were added.
     pub favorites: Vec<String>,
+    /// The owner said the Lightning wallet's 24 words are written down: Add money opens only then.
+    pub seed_written: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { advanced: ADVANCED_BY_DEFAULT, favorites: Vec::new() }
+        Self { advanced: ADVANCED_BY_DEFAULT, favorites: Vec::new(), seed_written: false }
     }
 }
 
@@ -50,13 +52,14 @@ pub fn load(path: &Path) -> Prefs {
     Prefs {
         advanced: v["advanced"].as_bool().unwrap_or(ADVANCED_BY_DEFAULT),
         favorites: v["favorites"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).take(MAX_FAVORITES).collect()).unwrap_or_default(),
+        seed_written: v["seed_written"] == true,
     }
 }
 
 /// Written whole beside the file, then moved over it: a reader never sees half a file.
 pub fn save(path: &Path, p: &Prefs) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(&json!({"advanced": p.advanced, "favorites": p.favorites})).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec_pretty(&json!({"advanced": p.advanced, "favorites": p.favorites, "seed_written": p.seed_written})).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("could not save your choice: {e}"))
 }
 
@@ -70,7 +73,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);
         assert_eq!(load(&path), Prefs::default());
-        let mut p = Prefs { advanced: !ADVANCED_BY_DEFAULT, favorites: Vec::new() };
+        let mut p = Prefs { advanced: !ADVANCED_BY_DEFAULT, favorites: Vec::new(), seed_written: true };
         assert!(p.set_favorite("https://a.example", true));
         assert!(p.set_favorite("https://b.example", true));
         assert!(p.set_favorite("https://a.example", true), "adding twice keeps one");

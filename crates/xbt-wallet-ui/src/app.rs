@@ -747,6 +747,10 @@ impl App {
             Ok(v) => return self.page("Add money", ctx, Self::error_box(&reason_of(&v))),
             Err(e) => return self.page("Add money", ctx, Self::error_box(&e)),
         };
+        // first the 24 words: money sent to a box whose words are not written down is lost with the box
+        if !self.prefs().seed_written {
+            return self.page("Add money", ctx, self.seed_step_html(ctx));
+        }
         let addr = txt(st.get("address"));
         let mut b = format!("<p class=\"lead\">Send XBT from any wallet or exchange to the address below. The app then moves it to your \
             Lightning node, where it becomes the balance you pay shops with.</p>\
@@ -827,6 +831,35 @@ impl App {
             b.push_str("</details>");
         }
         self.page("Add money", ctx, b)
+    }
+
+    /// Add money's first step, once: the Lightning wallet's 24 words, written down. Where the box has a page that
+    /// shows them it is linked; else the platform's words say where they are, or the general ones.
+    fn seed_step_html(&self, ctx: &Ctx) -> String {
+        let how = match (&self.cfg.seed_page, &self.cfg.seed_hint) {
+            (Some(p), _) => format!("<p><a class=\"button-link primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Show my 24 words</a></p>", esc(p)),
+            (None, Some(h)) => format!("<p>{}</p>", esc(h)),
+            (None, None) => "<p>Your Lightning node's own app shows them (in Lightning Fork: its recovery words, or seed).</p>".into(),
+        };
+        format!("<section class=\"card primary\" id=\"seed-step\"><h2>First: write down your 24 words</h2>\
+            <p>The money you add lives in this box's Lightning wallet. Its 24 recovery words are the only way to get that money back if \
+            the box breaks or is lost. Write them on paper, in order, and keep the paper somewhere safe. Do not photograph them or store \
+            them online: anyone who has the words can take the money.</p>{how}\
+            <form method=\"post\" action=\"./seed-written\">{}<label class=\"check\"><input type=\"checkbox\" name=\"written\" value=\"1\" required> \
+            I wrote down my 24 words and keep them safe</label><button>Continue to Add money</button></form>\
+            <p class=\"small\">You are asked once.</p></section>", Self::csrf_input(ctx))
+    }
+
+    /// `POST /seed-written`: the owner's word that the 24 words are written down.
+    fn seed_written_post(&self, ctx: &Ctx, f: &HashMap<String, String>) -> Resp {
+        if f.get("written").is_some_and(|v| v == "1") {
+            let mut p = self.prefs();
+            p.seed_written = true;
+            if let Err(e) = self.save_prefs(&p) {
+                self.flash(ctx, false, e);
+            }
+        }
+        Resp::redirect("./add-money")
     }
 
     /// The node the first connection is opened to, as the forms fill it in: the box's own choice, else on mainnet
@@ -1157,6 +1190,7 @@ impl App {
         match req.path.as_str() {
             "/app" => self.app_open(ctx, f),
             "/advanced" => self.advanced_post(ctx, f),
+            "/seed-written" => self.seed_written_post(ctx, f),
             "/favorite" => self.favorite_post(ctx, f),
             "/limits" => self.limits_post(ctx, f),
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
