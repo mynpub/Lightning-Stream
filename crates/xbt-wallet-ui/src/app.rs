@@ -907,7 +907,7 @@ impl App {
             }
         } else {
             b.push_str(&format!("<p><span class=\"pill warn\">Waiting for your deposit</span> Nothing has arrived yet. The box looks after every new block \
-                (about every 10 minutes) and does the rest by itself. You can close this page.</p><p class=\"small\">Approved until {} UTC.</p>",
+                (about every 10 minutes) and does the rest by itself. You can close this page.</p><p class=\"small\">Approved until {}.</p>",
                 esc(&utc(int(order.get("expiry"))))));
         }
         if cancel {
@@ -1059,7 +1059,7 @@ impl App {
         format!("<div class=\"flash bad\" id=\"key-reset\"><p><strong>Your approval key will be reset {}.</strong> Until then nothing is \
                  approved; payments within your rules go on. Then you set a new PIN or key on Setup.</p>\
                  <form method=\"post\" action=\"./approval-reset-cancel\">{}<button>I did not ask for this, or I have my key: cancel the reset</button></form></div>",
-                esc(&format!("on {} UTC", utc(at))), Self::csrf_input(ctx))
+                esc(&format!("on {}", utc(at))), Self::csrf_input(ctx))
     }
 
     /// Keys: a lost approval key, reset after a day (only where every request has passed the box's own login).
@@ -2560,13 +2560,20 @@ impl App {
         b.push_str(&self.key_reset_section(ctx, &human));
         b.push_str(&format!("<section class=\"card\" id=\"human-key-state\" data-enrolled=\"{}\"><h2>Your approval key</h2>", esc(&human)));
         b.push_str(&kv(&[("Enrolled public key", if human.is_empty() { "<span class=\"tag bad\">none</span>".into() } else { format!("<code>{}</code>", esc(&human)) })]));
-        b.push_str("<p id=\"browser-key\" class=\"msg\"></p>");
+        // where the PIN approves, the key lives on the box: nothing about a key in this browser is true or needed
+        let pin = self.pin_approves();
+        if !pin {
+            b.push_str("<p id=\"browser-key\" class=\"msg\"></p>");
+        }
         if human.is_empty() {
             b.push_str(&self.keygen_block(ctx, true));
         } else {
-            b.push_str("<details id=\"restore\"><summary>Put the enrolled key in this browser, or forgot your passphrase? (from its backup)</summary>");
-            b.push_str(&self.keygen_block(ctx, false));
-            b.push_str("</details><details><summary>Replace the approval key</summary><p>A new key is made in this browser, and the \
+            if !pin {
+                b.push_str("<details id=\"restore\"><summary>Put the enrolled key in this browser, or forgot your passphrase? (from its backup)</summary>");
+                b.push_str(&self.keygen_block(ctx, false));
+                b.push_str("</details>");
+            }
+            b.push_str("<details><summary>Replace the approval key</summary><p>A new key is made in this browser, and the \
                 current one signs the handover. The new key is kept under the same passphrase; write its backup down from the key page afterwards.</p>");
             b.push_str(&self.signed_form(ctx, "./human-key-rotate", "human-key", &human, &[("old_pub", human.clone()), ("pubkey", String::new()),
                                          ("expiry", exp.to_string())], "", "Make a new key and hand over", Ext::Browser));
