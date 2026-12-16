@@ -901,7 +901,7 @@ impl App {
             if genesis { ": Lightning Stream Genesis" } else if peer.is_empty() { "" } else { ": the suggested node" }, esc(&peer), esc(&host));
         format!("<section class=\"card primary\" id=\"funding-order\"><h2>2. Approve once, then send</h2>\
             <p>Approve now and you are done: when your deposit arrives, the box moves it to your Lightning node and opens your connection \
-            by itself. It takes about half an hour after you send; you can close this page meanwhile.</p>\
+            by itself. It is usually ready within an hour of your sending, longer when blocks are slow; you can close this page meanwhile.</p>\
             <p class=\"small\">This approval does only that, with a deposit that arrives in the next {ORDER_DAYS} days: all of it goes into your \
             connection. Almost all is yours to spend: the fees, and about 1% that every connection holds back until it is closed, are not.</p>{}</section>",
             self.signed_form(ctx, "./funding-order", "order", &human, &[("deposit_address", deposit_address.to_string()), ("to", to.clone()), ("expiry", exp.to_string())],
