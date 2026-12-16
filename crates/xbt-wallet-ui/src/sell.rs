@@ -1126,6 +1126,12 @@ impl App {
             sections.push(json!({"name": "VPN exit", "kind": "api", "path": r["path"], "items": []}));
             routes.push(r);
         }
+        // a route the owner wrote by hand and marked to keep (`"keep": true`) is no service of this page: carried over as it is
+        for r in old_routes.iter().filter(|r| r["keep"] == true) {
+            if !routes.iter().any(|x| x.get("path") == r.get("path")) {
+                routes.push(r.clone());
+            }
+        }
         c.insert("routes".into(), Value::Array(routes));
         if sections.is_empty() {
             c.remove("listing");
