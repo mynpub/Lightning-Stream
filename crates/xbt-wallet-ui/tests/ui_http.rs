@@ -6612,7 +6612,7 @@ impl xbt_signer::ln_open::OpenBackend for OpenNode {
     fn connect(&self, _: &str, _: &str) -> xbt402::Result<()> {
         Ok(())
     }
-    fn open(&self, _: &str, _: &str, _: u32) -> xbt402::Result<String> {
+    fn open(&self, _: &str, _: &str, _: u32, _: u64) -> xbt402::Result<String> {
         Ok("ee".repeat(32))
     }
     fn pending(&self) -> xbt402::Result<Vec<Value>> {
