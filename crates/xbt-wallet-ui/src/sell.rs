@@ -1449,6 +1449,7 @@ impl App {
                 <button>Connect</button></form></section>", INVOICE_OPS.join(" "), INFO_OPS.join(" "), SIGN_ENTITY_OPS.join(" "), SIGN_OPS.join(" ")));
         }
         b.push_str(&pin_card(&csrf, gw.node_pin, gw.node_rest.as_deref(), gw.node_tls_cert.as_deref(), "./sell"));
+        b.push_str(&self.lease_card(ctx));
 
         // the shop
         // a new shop, and any shop without a web address, is reached directly

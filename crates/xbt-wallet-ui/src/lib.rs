@@ -20,6 +20,7 @@ pub mod auth;
 pub mod config;
 pub mod files;
 pub mod html;
+pub mod lease;
 pub mod link;
 pub mod node_keys;
 pub mod own_shop;

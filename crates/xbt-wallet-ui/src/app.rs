@@ -369,12 +369,12 @@ fn state_of(c: &Value) -> &'static str {
 }
 
 /// The signer did it: no deny, no `ok: false`, no error.
-fn ok_of(r: &Value) -> bool {
+pub(crate) fn ok_of(r: &Value) -> bool {
     r.is_object() && !matches!(r.get("verdict").and_then(Value::as_str), Some("deny") | Some("needs_human"))
         && r.get("ok") != Some(&Value::Bool(false)) && r.get("error").is_none_or(Value::is_null)
 }
 
-fn reason_of(r: &Value) -> String {
+pub(crate) fn reason_of(r: &Value) -> String {
     for k in ["reason", "error"] {
         if let Some(s) = r.get(k).and_then(Value::as_str) {
             return format!("{}{s}", r.get("rule").and_then(Value::as_str).map(|x| format!("{x}: ")).unwrap_or_default());
@@ -1209,6 +1209,7 @@ impl App {
             "/identity" => self.identity(ctx, f),
             "/services" => self.services_post(ctx, f),
             "/sell" if self.cfg.sell => self.sell_post(ctx, f),
+            "/lease" if self.cfg.lease_shop.is_some() => self.lease_post(ctx, f),
             "/sell-hashrate" if self.cfg.sell => self.sell_hashrate_post(ctx, f),
             "/hashrate" => self.hashrate_post(ctx, f),
             "/ai" => self.ai_post(ctx, f, inference_page::page_host(req)),
