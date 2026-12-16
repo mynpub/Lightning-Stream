@@ -119,7 +119,7 @@ class Lnd:
 
     def open_channel(self, node, sats):
         """One private channel of `sats` to `node`; the channel point once lnd has accepted the open."""
-        r = self.call("POST", "/v1/channels", {"node_pubkey": self.b64(node), "local_funding_amount": str(sats), "private": True}, timeout=120)
+        r = self.call("POST", "/v1/channels", {"node_pubkey": self.b64(node), "local_funding_amount": str(sats), "private": True, "target_conf": 2}, timeout=120)
         txid = bytes(reversed(base64.b64decode(r["funding_txid_bytes"]))).hex() if r.get("funding_txid_bytes") else r.get("funding_txid_str", "")
         return f"{txid}:{int(r.get('output_index', 0))}"
 
