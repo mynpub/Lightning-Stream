@@ -78,6 +78,10 @@ let
     # Add money asks, once, that the wallet's 24 words are written down, and links the page that shows them
     // lib.optionalAttrs (web.enable && web.seedFile != null) {
       XBT_UI_SEED_PAGE = "/_box/seed";
+    }
+    # Sell offers room to be paid, bought from this shop (an app older than that ignores it)
+    // lib.optionalAttrs (cfg.leaseShop != null) {
+      XBT_UI_LEASE_SHOP = cfg.leaseShop;
     };
   } (lib.optionalAttrs web.enable {
     services.ui.volumes = [ "${proxyLoginToken}:${proxyLoginInContainer}:ro" ];
@@ -614,6 +618,12 @@ in
       description = "The chain as the node names it (getblockchaininfo), not \"mainnet\".";
     };
 
+    leaseShop = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "npub1…";
+      description = "The shop that sells room to be paid (a channel opened back to this box's node for a fee), as its shop key. The Sell page then says how much the box can be paid and offers to buy more. Null: nothing is offered.";
+    };
     pull = mkOption {
       type = types.bool;
       default = true;

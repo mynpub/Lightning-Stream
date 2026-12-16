@@ -24,6 +24,8 @@
     # sellers' own pages over HTTPS on their ports, behind the setup page's login (the pinned images take
     # XBT_UI_APP_BIND_PORTS)
     web.sellerPages = lib.mkDefault true;
+    # room to be paid is bought from the default peer's shop (the pinned images have the Sell page's card)
+    leaseShop = lib.mkDefault "npub1kqdrfmfg6mg52sy3ehu4vv7m3fjpa0830rhjdmvqrf09u3t3724q8cwr6a";
   };
 
   services.tor = {
