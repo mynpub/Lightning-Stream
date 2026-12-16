@@ -768,6 +768,15 @@ impl App {
             b.push_str(&self.funding_progress_html(ctx, order, true));
             return self.page("Add money", ctx, b);
         }
+        // a connection still opening: its progress first, and the way to add more folded under it, so that nobody
+        // who comes back to see how their money is doing meets a fresh Approve button
+        let opening = funding["opening"].as_i64().is_some_and(|n| n > 0);
+        if opening {
+            b = format!("<section class=\"card\" id=\"funding-progress\"><h2>Your deposit</h2><p><span class=\"pill good\">Opening</span> Your money is on \
+                your Lightning node and your connection is opening. It is ready to pay through within about an hour (a few confirmations); \
+                nothing more to do, and nothing more to approve. Your <a href=\"./wallet\">Wallet</a> then shows what you can spend.</p></section>\
+                <details id=\"add-more\"><summary>Add more money</summary>{b}");
+        }
         let by_hand = auto && !waiting_step && !self.human_pub().is_empty();
         if by_hand {
             b.push_str(&self.funding_order_form(ctx, &addr));
@@ -828,6 +837,9 @@ impl App {
             b.push_str("</section>");
         }
         if by_hand {
+            b.push_str("</details>");
+        }
+        if opening {
             b.push_str("</details>");
         }
         self.page("Add money", ctx, b)
@@ -896,11 +908,24 @@ impl App {
                 &who, "Approve", Ext::Lines(format!("xbt-agentwallet-funding-order-v1\n{deposit_address}\n{to}\n(the node key)\n(its address)\n{exp}"))))
     }
 
+    /// An approved deposit on its way, or a connection opening: said on Home and Wallet, where the owner looks first.
+    fn funding_line(&self, ctx: &Ctx) -> String {
+        let Ok(f) = self.call("funding_status", json!({})) else { return String::new() };
+        if f["order"].is_object() && f["order"]["state"] != "done" {
+            self.funding_progress_html(ctx, &f["order"], false).replace("</section>", "<p><a href=\"./add-money\">Add money →</a></p></section>")
+        } else if f["opening"].as_i64().is_some_and(|n| n > 0) {
+            "<div class=\"flash\" id=\"connection-opening\"><span class=\"pill good\">Opening</span> Your connection is opening. It is ready to pay \
+             through within about an hour (a few confirmations); nothing more to do.</div>".into()
+        } else {
+            String::new()
+        }
+    }
+
     /// How far an approved funding order has got, in words; with `cancel`, a way to end it.
     fn funding_progress_html(&self, ctx: &Ctx, order: &Value, cancel: bool) -> String {
         let mut b = String::from("<section class=\"card\" id=\"funding-progress\"><h2>Your deposit</h2>");
         if order["state"] == "forwarded" {
-            b.push_str(&format!("<p><span class=\"pill good\">Arrived</span> <strong class=\"money\">{} sats</strong> are on their way to your Lightning node. \
+            b.push_str(&format!("<p><span class=\"pill good\">Arrived</span> Your deposit is here. <strong class=\"money\">{} sats</strong> of it, after the network fee, are on their way to your Lightning node. \
                 Your connection opens by itself after one confirmation, about 10 minutes.</p>", crate::html::group3(int(order.get("sats")).max(0) as u64)));
             if int(order.get("tries")) > 0 {
                 b.push_str("<p class=\"small\">The other node was not ready yet. The box keeps trying by itself; nothing was opened and your sats are on your node.</p>");
@@ -933,7 +958,7 @@ impl App {
             let (txid, amount) = (txt(f.get("txid")), crate::html::group3(int(f.get("sats")).max(0) as u64));
             if f.get("channel").is_some() {
                 b.push_str(&format!("<p><span class=\"pill good\">Opening</span> {amount} sats: your connection is opening. It is ready to pay through \
-                    after about an hour (6 confirmations). Then your <a href=\"./wallet\">Wallet</a> shows what you can spend.</p>"));
+                    within about an hour (a few confirmations). Then your <a href=\"./wallet\">Wallet</a> shows what you can spend.</p>"));
             } else if f["confirmations"].as_i64().is_some_and(|c| c >= 1) && !human.is_empty() {
                 let exp = now() + SIGN_WINDOW_S;
                 b.push_str(&format!("<p><span class=\"pill good\">Arrived at your node</span> {amount} sats. One approval opens your connection with them: \
@@ -1195,7 +1220,7 @@ impl App {
             "/limits" => self.limits_post(ctx, f),
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "forward_txid": g("forward_txid"), "expiry": i("expiry"), "signature": sig()})),
-                                    &|_| "Your connection is opening. It is ready to pay through after about an hour (6 confirmations); nothing more to do.".into()),
+                                    &|_| "Your connection is opening. It is ready to pay through within about an hour (a few confirmations); nothing more to do.".into()),
             "/funding-order" => back("./add-money", self.call("funding_order_set", json!({"to": g("to"), "peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "expiry": i("expiry"), "signature": sig()})),
                                      &|_| "Approved. Send your deposit whenever you like: the box moves it and opens your connection by itself. You can close this page.".into()),
@@ -1309,6 +1334,7 @@ impl App {
         let (ready, connected, _) = self.node_state();
         let ack = connected && self.ack_needed();
         b.push_str(&self.get_started(ctx, human, connected, ack));
+        b.push_str(&self.funding_line(ctx));
         let services = self.file_services().unwrap_or_default();
         let sellers = {
             let mut o: Vec<String> = services.iter().filter_map(|s| crate::services::http_origin(&s.seller)).collect();
@@ -1435,15 +1461,7 @@ impl App {
                             <p><a href=\"./keys#pin\">Switch to a PIN →</a></p></div>");
             }
         }
-        // an approved deposit on its way: said where the owner looks first
-        if let Ok(f) = self.call("funding_status", json!({})) {
-            if f["order"].is_object() && f["order"]["state"] != "done" {
-                b.push_str(&self.funding_progress_html(ctx, &f["order"], false).replace("</section>", "<p><a href=\"./add-money\">Add money →</a></p></section>"));
-            } else if f["opening"].as_i64().is_some_and(|n| n > 0) {
-                b.push_str("<div class=\"flash\" id=\"connection-opening\"><span class=\"pill good\">Opening</span> Your connection is opening. It is ready to pay \
-                            through after about an hour (6 confirmations); nothing more to do.</div>");
-            }
-        }
+        b.push_str(&self.funding_line(ctx));
         if hot["hot_over_cap"] == true {
             b.push_str("<div class=\"flash warn\">This box holds more than you allowed: <a href=\"./keys\">move the extra to your own wallet</a>.</div>");
         }
