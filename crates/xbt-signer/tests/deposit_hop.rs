@@ -82,7 +82,7 @@ impl xbt_signer::ln_open::OpenBackend for FakeOpen {
         self.calls.lock().unwrap().push(format!("connect {pubkey}@{host}"));
         Ok(())
     }
-    fn open(&self, pubkey: &str, txid: &str, vout: u32) -> xbt402::Result<String> {
+    fn open(&self, pubkey: &str, txid: &str, vout: u32, _sat_per_vbyte: u64) -> xbt402::Result<String> {
         self.calls.lock().unwrap().push(format!("open {pubkey} {txid}:{vout}"));
         Ok("ff".repeat(32))
     }

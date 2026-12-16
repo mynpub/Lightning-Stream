@@ -29,8 +29,9 @@ pub trait OpenBackend: Send + Sync {
     /// Connect to `pubkey@host` (`POST /v1/peers`). Already connected is no error.
     fn connect(&self, pubkey: &str, host: &str) -> Result<()>;
     /// One private channel to `pubkey`, funded with everything in `txid:vout` and nothing else
-    /// (`POST /v1/channels`, `fund_max` over that one outpoint): the funding transaction's id.
-    fn open(&self, pubkey: &str, txid: &str, vout: u32) -> Result<String>;
+    /// (`POST /v1/channels`, `fund_max` over that one outpoint): the funding transaction's id. The funding
+    /// transaction pays `sat_per_vbyte` ([`open_fee_rate`]).
+    fn open(&self, pubkey: &str, txid: &str, vout: u32, sat_per_vbyte: u64) -> Result<String>;
     /// `GET /v1/channels/pending`: the channels still opening.
     fn pending(&self) -> Result<Vec<Value>>;
 }
@@ -103,11 +104,11 @@ impl OpenBackend for LndOpen {
         }
     }
 
-    fn open(&self, pubkey: &str, txid: &str, vout: u32) -> Result<String> {
+    fn open(&self, pubkey: &str, txid: &str, vout: u32, sat_per_vbyte: u64) -> Result<String> {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let pk = hex::decode(pubkey).map_err(|_| err("ln_open", "the peer's key is not hex"))?;
-        let v = self.rest.post("/v1/channels", &json!({"node_pubkey": b64.encode(pk), "private": true, "fund_max": true, "target_conf": 6,
+        let v = self.rest.post("/v1/channels", &json!({"node_pubkey": b64.encode(pk), "private": true, "fund_max": true, "sat_per_vbyte": sat_per_vbyte.to_string(),
                                                        "outpoints": [{"txid_str": txid, "output_index": vout}]}), 60)?;
         if let Some(s) = v.get("funding_txid_str").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             return Ok(s.to_string());
@@ -233,6 +234,20 @@ pub fn hosts(host: &str) -> Option<Vec<&str>> {
 }
 pub const MAX_HOSTS: usize = 3;
 
+/// The least a channel's funding transaction pays, sat/vB: at the relay floor of 1 an open can sit for hours
+/// on a busy day while its owner looks at "Opening".
+pub const OPEN_FEE_FLOOR: u64 = 2;
+/// The most it pays by itself, whatever the node estimates.
+pub const OPEN_FEE_CEILING: u64 = 100;
+
+/// What a channel's funding transaction pays, sat/vB: the chain node's estimate for the next two blocks
+/// (`estimatesmartfee 2`'s `feerate`, in coins per kvB) rounded up, held between the floor and the ceiling.
+/// No estimate: the floor.
+pub fn open_fee_rate(estimate: &Value) -> u64 {
+    let per_kvb = estimate.get("feerate").and_then(Value::as_f64).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(0.0);
+    ((per_kvb * 100_000.0).ceil() as u64).clamp(OPEN_FEE_FLOOR, OPEN_FEE_CEILING)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +312,20 @@ mod tests {
         log.set_channel("aa", &format!("02{}", "ab".repeat(32)), "ff").unwrap();
         let f = FundingLog::open(&dir.path().join(LOG_FILE)).forward("aa").unwrap();
         assert_eq!((f["sats"].as_i64(), f["channel"]["funding_txid"].as_str()), (Some(249_400), Some("ff")), "{f}");
+    }
+}
+
+#[cfg(test)]
+mod fee_tests {
+    use super::*;
+
+    #[test]
+    fn an_open_pays_the_two_block_estimate_never_under_the_floor_or_over_the_ceiling() {
+        assert_eq!(open_fee_rate(&json!({"feerate": 0.000021})), 3);
+        assert_eq!(open_fee_rate(&json!({"feerate": 0.00001})), OPEN_FEE_FLOOR);
+        assert_eq!(open_fee_rate(&json!({"feerate": 0.00012})), 12);
+        assert_eq!(open_fee_rate(&json!({"feerate": 0.5})), OPEN_FEE_CEILING);
+        assert_eq!(open_fee_rate(&json!({"errors": ["Insufficient data"]})), OPEN_FEE_FLOOR);
+        assert_eq!(open_fee_rate(&Value::Null), OPEN_FEE_FLOOR);
     }
 }
