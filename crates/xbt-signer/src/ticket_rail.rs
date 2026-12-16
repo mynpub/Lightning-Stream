@@ -3573,10 +3573,10 @@ mod tests {
     fn the_gate_lets_in_the_payment_due_soonest_and_of_two_due_at_once_the_first_that_came() {
         let pace = Pace::default();
         let order = Mutex::new(vec![]);
+        let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|sc| {
             let mut holders: Vec<PaceGuard<'_>> = (0..SEND_PARALLEL).map(|_| pace.enter()).collect();
-            let (pace, order) = (&pace, &order);
-            let done = &std::sync::atomic::AtomicBool::new(false);
+            let (pace, order, done) = (&pace, &order, &done);
             // they come in this order, due at these times; the hurried one goes before them all
             let come = [("late", 300.0, false), ("soon", 100.0, false), ("soon too", 100.0, false), ("between", 200.0, false), ("hurried", 900.0, true)];
             for (k, (name, due, first)) in come.into_iter().enumerate() {
