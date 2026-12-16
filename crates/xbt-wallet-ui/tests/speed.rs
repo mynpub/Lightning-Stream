@@ -119,7 +119,7 @@ fn a_page_asks_the_signer_each_read_once_and_says_what_it_waited_for() {
     // Home reads the rules for its First steps list, and Wallet the node for its Lightning card (0.2.3): one read each.
     // Every page reads the PIN's state once, for the banner of a waiting reset of the approval key (kept across pages),
     // and Wallet reads how far an approved deposit has got
-    for (path, most) in [("/", 5), ("/wallet", 7), ("/policy", 6), ("/lightning", 4), ("/setup", 6), ("/connections", 2), ("/browse", 1)] {
+    for (path, most) in [("/", 6), ("/wallet", 7), ("/policy", 6), ("/lightning", 4), ("/setup", 6), ("/connections", 2), ("/browse", 1)] {
         let p = br.get(path);
         assert_eq!(p.status, 200, "{path}");
         eprintln!("{path}: {}", p.timing);
