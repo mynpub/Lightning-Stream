@@ -2503,11 +2503,75 @@ impl App {
             p["signature"] = json!(g("signature"));
         }
         match self.call("pin_set", p) {
+            // the first run's one screen: the PIN just set signs the starter limits it was shown with
+            Ok(v) if v["ok"] == true && g("starter") == "1" => match self.first_rules(&g("new_pin"), g("ack") == "1") {
+                Ok(tail) => self.flash(ctx, true, format!("PIN set, and your starting limits are in force. {tail}")),
+                Err(e) => self.flash(ctx, false, format!("PIN set. Your starting limits are not set yet ({e}): open the starter rules below.")),
+            },
             Ok(v) if v["ok"] == true => self.flash(ctx, true, "PIN set. From now on your PIN approves what spends money; no browser key is needed."),
             Ok(v) => self.flash(ctx, false, reason_of(&v)),
             Err(e) => self.flash(ctx, false, e),
         }
         to
+    }
+
+    /// The starter rules, signed by the PIN the owner has just set and put in force, with the yes to real money where
+    /// the owner ticked it (`ack`). Only for rules that do not pay yet: rules already signed are left as they are.
+    /// `Ok`: the sentence that ends the page's message.
+    fn first_rules(&self, pin: &str, ack: bool) -> Result<String, String> {
+        const CHANGE: &str = "Change them any time under Limits.";
+        let cur = self.call("policy_get", json!({}))?;
+        if paying_on(&cur["policy"]) {
+            return Ok(CHANGE.into());
+        }
+        let chain = self.signer_chain();
+        let mut p = starter_policy_for(&chain, self.ln_held_read());
+        for k in ["allowlist", "counterparties", "human_pubkey"] {
+            if let Some(v) = cur["policy"].get(k) {
+                p[k] = v.clone();
+            }
+        }
+        let prep = self.call("policy_prepare", json!({"policy": p}))?;
+        if prep["ok"] != true {
+            return Err(prep["errors"].as_array().and_then(|a| a.first()).map(|e| txt(Some(e))).unwrap_or_else(|| reason_of(&prep)));
+        }
+        let (text, prev, exp) = (txt(prep.get("text")), txt(prep.get("prev_sha256")), int(prep.get("expiry")));
+        let signed = self.call("approve_with_pin", json!({"pin": pin, "message": hex::encode(msg::policy(&prev, exp, &text)), "gate": self.pin_gate()}))?;
+        if signed["ok"] != true {
+            return Err(reason_of(&signed));
+        }
+        let set = self.call("policy_set", json!({"text": text, "prev_sha256": prev, "expiry": exp, "signature": signed["signature"]}))?;
+        if !ok_of(&set) {
+            return Err(reason_of(&set));
+        }
+        if !ack {
+            return Ok(CHANGE.into());
+        }
+        Ok(match self.confirm_real_money(&HashMap::from([("ack".to_string(), "1".to_string())])) {
+            Ok(_) => CHANGE.into(),
+            Err(e) => format!("{CHANGE} Paying with real money is not confirmed yet: {e}"),
+        })
+    }
+
+    /// What the first run's PIN form adds where the rules do not pay yet: the starter limits in a sentence, and on a
+    /// box whose node holds real money the yes to that, so one press sets the PIN and the limits ([`App::first_rules`]).
+    fn first_limits_fields(&self) -> String {
+        let chain = self.signer_chain();
+        if chain.is_empty() {
+            return String::new();
+        }
+        let p = starter_policy_for(&chain, None);
+        let n = |k: &str| crate::html::group3(p[k].as_u64().unwrap_or(0));
+        let real = if self.real_money_to_confirm() {
+            format!("<div class=\"flash warn\" id=\"real-money\"><p><strong>This is real money.</strong></p>\
+                <details><summary>Read before you start</summary>{}</details>\
+                <label class=\"check\"><input type=\"checkbox\" name=\"ack\" value=\"1\" required> I understand the app pays with real money, within these limits</label></div>",
+                crate::setup::notice_html(&crate::setup::WALLET_MAINNET_NOTICE))
+        } else { String::new() };
+        format!("<input type=\"hidden\" name=\"starter\" value=\"1\"><div id=\"first-limits\"><p><strong>Your starting limits.</strong> The app may spend up to \
+            {} sats a day and {} a week, at most {} a day at any one shop, and it asks for your PIN before a single payment over {} sats. \
+            Change them any time under Limits.</p></div>{real}",
+            n("daily_budget_sats"), n("weekly_budget_sats"), n("per_counterparty_daily_sats"), n("human_threshold_sats"))
     }
 
     /// The form that makes the box's PIN key the first approval key (no key enrolled yet), or `None` where this box
@@ -2524,7 +2588,7 @@ impl App {
         Some(format!("<form method=\"post\" action=\"./pin-set\">{}<input type=\"hidden\" name=\"back\" value=\"{}\">{code}\
             <label>PIN (4 to 8 digits)<input name=\"new_pin\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]{{4,8}}\" autocomplete=\"new-password\" required></label>\
             <label>PIN again<input name=\"new_pin2\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]{{4,8}}\" autocomplete=\"new-password\" required></label>\
-            <button>Use a PIN for approvals</button></form><p class=\"hint\">Five wrong PINs in a row lock approvals for a while.</p>",
+            {PIN_FIRST_BUTTON}</form><p class=\"hint\">Five wrong PINs in a row lock approvals for a while.</p>",
             Self::csrf_input(ctx), esc(back)))
     }
 
@@ -2761,15 +2825,26 @@ impl App {
         // on mainnet the rules step takes the yes to real money too (a box beside its Sign): done with both
         // the password is not counted: it is set before any page shows (0.2.14 counted it, and a new install
         // started at 1 here). Home's First steps is another list (it adds a shop and a first purchase and leaves
-        // out the backup), so each names its own: First steps with "0 of 5 done" there, "Setup: 0 of 4 done" here
+        // out the backup), so each names its own: First steps with "0 of 5 done" there, "Setup: 0 of 4 done" here (three in the simple view)
         let done = [!human.is_empty(), seen("policy_change") && !ack_needed, ln["ready"] == true && !ack_needed, enc && seen("backup_export")];
-        let n = done.iter().filter(|d| **d).count();
-        let total = done.len();
+        // simple view: the backup is offered, not counted. The node's recovery words cover the money; this file adds the
+        // rules, the credit left with shops and the history, and asks for a passphrase a first-time owner need not make yet
+        let counted = if self.simple() { &done[..3] } else { &done[..] };
+        let n = counted.iter().filter(|d| **d).count();
+        let total = counted.len();
         let mut b = format!("<p class=\"lead\">Setup: {n} of {total} done. The app is safe to leave running after each step: nothing is paid until your rules allow it.</p>\
                              <p class=\"small\"><span class=\"pill good\">Password</span> {}</p><ol class=\"steps\">",
                             if self.platform.is_some() || self.cfg.proxy_login_token_file.is_some() { "Not needed: you opened the app from your box's dashboard, which already asked who you are." }
                             else { "Set. You are logged out after 15 minutes without use." });
         let pin_form = if human.is_empty() { self.pin_first_form(ctx, "setup") } else { None };
+        // simple view, rules not paying yet: the same press sets the starter limits
+        let pin_form = match pin_form {
+            Some(f) if self.simple() && !paying_on(&pol["policy"]) => {
+                let extra = self.first_limits_fields();
+                Some(if extra.is_empty() { f } else { f.replace(PIN_FIRST_BUTTON, &format!("{extra}<button>Set my PIN and these limits</button>")) })
+            }
+            f => f,
+        };
         let key_body = if let (true, Some(pin)) = (human.is_empty() && self.simple(), &pin_form) {
             // simple view: a PIN first (the box keeps the key, sealed); the key in this browser is the other way
             format!("<p>Your approval is how you say yes to a large payment or a change of rules. Choose a PIN: the box keeps the \
@@ -2811,11 +2886,18 @@ impl App {
                         let (_, connected, why) = self.node_state();
                         esc(&format!("{} {why}", if connected { "Connected, not ready yet." } else { "Not connected yet." }))
                     })));
-        b.push_str(&step(done[3], "A backup",
-            format!("<p>The app's keys are {} on this box. {}</p><p><a href=\"./keys\">Download an encrypted backup →</a></p>",
-                    if enc { "locked with encryption" } else { "<strong>not</strong> locked with encryption" },
-                    if seen("backup_export") { "A backup was exported." } else { "No backup yet." })));
-        b.push_str("</ol>");
+        if self.simple() {
+            b.push_str(&format!("</ol><section class=\"card\" id=\"backup-optional\"><h2>Optional: a backup of this app</h2>\
+                <p>Your money is covered by your node's recovery words. A backup of the app adds your spending rules, the credit you \
+                have left with shops and your history. {}</p><p><a href=\"./keys\">Download an encrypted backup →</a></p></section>",
+                if seen("backup_export") { "A backup was exported." } else { "None made yet." }));
+        } else {
+            b.push_str(&step(done[3], "A backup",
+                format!("<p>The app's keys are {} on this box. {}</p><p><a href=\"./keys\">Download an encrypted backup →</a></p>",
+                        if enc { "locked with encryption" } else { "<strong>not</strong> locked with encryption" },
+                        if seen("backup_export") { "A backup was exported." } else { "No backup yet." })));
+            b.push_str("</ol>");
+        }
         b.push_str(&format!("<p class=\"small\" id=\"version\">Lightning Stream version {}</p>", esc(crate::release_version())));
         self.page("Setup", ctx, b)
     }
@@ -3330,6 +3412,9 @@ fn sats_of_msat(m: u64) -> String {
 pub(crate) fn money(n: i64) -> String {
     format!("<span class=\"money\">{}</span>", sats(n))
 }
+
+/// The button of the form that sets the first PIN ([`App::pin_first_form`]).
+const PIN_FIRST_BUTTON: &str = "<button>Use a PIN for approvals</button>";
 
 /// The first run's three steps, with `now` (1 to 3) the one the owner is on.
 pub(crate) fn progress(now: usize) -> String {
