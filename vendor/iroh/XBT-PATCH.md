@@ -1,4 +1,4 @@
-# iroh 1.4.1, with one patch
+# iroh 1.4.1, with two patches
 
 This is iroh 1.4.1 as published on crates.io (checksum
 `see Cargo.lock history`), whole. The workspace uses it through `[patch.crates-io]` in
@@ -21,5 +21,13 @@ latency as before, which is the fallback.
   `preferred_relay` to it when it is among the relays that answered in the report.
 - A test in `test_add_report_history_set_preferred_relay`: a slow preferred relay is home while it
   answers; when it does not, another is.
+
+## The second patch: the path selector is asked again every 5 s
+
+iroh asks its path selector only on path events (a path opened or abandoned). A selector that judges
+paths by what they carry (the link's: a direct path that loses packets is left for the relay) has to
+be asked while a path carries data. `RemoteStateActor::run` gains a 5 s interval
+(`RESELECT_INTERVAL`) that runs `select_path` while the remote has connections. The default selector
+is sticky, so for it the extra calls change nothing.
 
 Everything else is as published. Meant to be offered upstream as is.

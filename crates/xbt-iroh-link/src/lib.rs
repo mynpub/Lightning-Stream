@@ -19,6 +19,7 @@
 /// How the seller's node vouches for the link key: one implementation, in xbt402.
 pub use xbt402::claim;
 pub mod nostr_lookup;
+pub mod path_choice;
 
 use std::collections::HashMap;
 use std::io;
@@ -242,7 +243,8 @@ impl Link {
                 RelayMode::Custom(map)
             }
         };
-        let mut b = Endpoint::builder(presets::Minimal).secret_key(SecretKey::from_bytes(&secret)).relay_mode(relay_mode);
+        let mut b = Endpoint::builder(presets::Minimal).secret_key(SecretKey::from_bytes(&secret)).relay_mode(relay_mode)
+            .path_selector(Arc::new(path_choice::LossAware::default()));
         if serving {
             b = b.alpns(serve.iter().map(|a| a.to_vec()).collect());
         }
