@@ -159,6 +159,9 @@ pub struct Config {
     /// The node the first channel is opened to, as the Add money page fills it in: its key, and the address it is
     /// reached at (`XBT_UI_FUNDING_PEER=<key>@<host:port>`). The owner can change it there.
     pub funding_peer: Option<(String, String)>,
+    /// The shop that sells room to be paid, as a shop key (npub1…) or its address (`XBT_UI_LEASE_SHOP`): a node with
+    /// coins that opens a channel back to this box's node for a fee (scripts/lease). Unset: the Sell page offers none.
+    pub lease_shop: Option<String>,
     /// `XBT_UI_PLATFORM_LOGIN`: the platform's login proxy, whose requests need no app password.
     pub platform_login: Option<String>,
     /// `XBT_UI_ENROLL_CODE_FILE`: the signer's enrolment code, for the setup page.
@@ -485,6 +488,7 @@ impl Config {
             suggested_sellers: env("XBT_UI_SUGGESTED_SELLERS").map(|v| v.split(',').map(|s| s.trim().trim_end_matches('/').to_string())
                 .filter(|s| suggested_seller_ok(s)).take(10).collect()).unwrap_or_default(),
             funding_peer: env("XBT_UI_FUNDING_PEER").and_then(|v| funding_peer(&v)),
+            lease_shop: env("XBT_UI_LEASE_SHOP").map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty()),
             platform_login: env("XBT_UI_PLATFORM_LOGIN").filter(|h| h.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))),
             enroll_code_file: env("XBT_UI_ENROLL_CODE_FILE").map(PathBuf::from),
             proxy_login_token_file: env("XBT_UI_PROXY_LOGIN_TOKEN_FILE").map(PathBuf::from),
@@ -566,7 +570,7 @@ impl Config {
                relay_ttl: Duration::from_secs(6 * 3600), links_bind: None, links_url: None,
                files: FilesSetup { dir: files_dir, bind: "127.0.0.1:0".into(), choice: files_choice, ..Default::default() },
                nwc_sock: None, nostr_relays: vec![], stream_relay: crate::relaynet::DEFAULT_RELAY.to_string(), prefetch: false, relay_dir: None, relay_status: None,
-               relay_unavailable: None, relay_start_hint: None, suggested_sellers: vec![], funding_peer: None, platform_login: None, enroll_code_file: None, behind_box_login: false, proxy_login_token_file: None, seed_page: None, seed_hint: None,
+               relay_unavailable: None, relay_start_hint: None, suggested_sellers: vec![], funding_peer: None, lease_shop: None, platform_login: None, enroll_code_file: None, behind_box_login: false, proxy_login_token_file: None, seed_page: None, seed_hint: None,
                restart_hint: RESTART_HINT.into(), setup_code_hint: None, local_services: vec![],
                ai: AiSetup { endpoint: None, sellers: PathBuf::from("/nonexistent/ai/sellers.json"), credentials: PathBuf::from("/nonexistent/ai/credentials.json"),
                              state: PathBuf::from("/nonexistent/ai/state.json") },

@@ -822,7 +822,32 @@ fn the_simple_setup_offers_a_pin_first_and_returns_to_setup_with_the_step_done()
     assert!(br.flash_after(&r).contains("PIN set"));
     let setup = br.get("/setup").body;
     assert!(setup.contains("Setup: 1 of") && setup.contains("Your PIN approves") && !setup.contains("./pin-set\""), "{setup}");
+    // the simple view counts three steps: the app's own backup is offered, not asked for
+    assert!(setup.contains("Setup: 1 of 3 done.") && setup.contains("id=\"backup-optional\"") && !setup.contains("<h2>A backup</h2>"), "{setup}");
     assert_eq!(bx.rig.call("pin_status", json!({}))["enrolled"], true);
+}
+
+/// The first run in the simple view is one press: the PIN form shows the starter limits, and setting the PIN signs
+/// them with it, so the owner never opens the page of rules. Rules that pay already are left as they are.
+#[test]
+fn the_first_pin_also_puts_the_starter_limits_in_force() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = Rig::new(json!({"human_pubkey": "", "ln": {"enabled": false}}), true);
+    let code_file = rig.root.join(".run/enroll-code");
+    let bx = start_on(rig, |c| c.enroll_code_file = Some(code_file.clone()));
+    let mut br = logged_in(&bx);
+    br.act("/wallet", "/advanced", &[("on", "0")]);
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("id=\"first-limits\"") && setup.contains("name=\"starter\" value=\"1\"") && setup.contains("Set my PIN and these limits"), "{setup}");
+    assert!(setup.contains("Setup: 0 of 3 done."), "{setup}");
+    let r = br.act("/setup", "/pin-set", &[("back", "setup"), ("starter", "1"), ("new_pin", "4821"), ("new_pin2", "4821")]);
+    assert_eq!(r.location(), "./setup");
+    let said = br.flash_after(&r);
+    assert!(said.contains("PIN set, and your starting limits are in force"), "{said}");
+    let pol = bx.rig.call("policy_get", json!({}));
+    assert_eq!(pol["policy"]["ln"]["enabled"], true, "{pol}");
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("Your PIN approves") && !setup.contains("id=\"first-limits\""), "{setup}");
 }
 
 #[test]
@@ -6612,7 +6637,7 @@ impl xbt_signer::ln_open::OpenBackend for OpenNode {
     fn connect(&self, _: &str, _: &str) -> xbt402::Result<()> {
         Ok(())
     }
-    fn open(&self, _: &str, _: &str, _: u32) -> xbt402::Result<String> {
+    fn open(&self, _: &str, _: &str, _: u32, _: u64) -> xbt402::Result<String> {
         Ok("ee".repeat(32))
     }
     fn pending(&self) -> xbt402::Result<Vec<Value>> {

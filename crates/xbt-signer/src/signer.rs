@@ -1227,7 +1227,8 @@ impl Signer {
         if let Some(d) = spend() {
             return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
         }
-        let funding_txid = match node.open(&peer, &forward, 0) {
+        let rate = crate::ln_open::open_fee_rate(&self.node.call("estimatesmartfee", json!([2])).unwrap_or(Value::Null));
+        let funding_txid = match node.open(&peer, &forward, 0, rate) {
             Ok(t) => t,
             // the other node's refusal is often a matter of seconds (it has not yet seen the block the deposit
             // confirmed in): said in plain words, with its own message beside it as the node's word

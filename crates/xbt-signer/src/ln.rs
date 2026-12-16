@@ -897,7 +897,7 @@ pub fn usable_channels(chans: &[Value], split_height: i64) -> (Vec<String>, Vec<
         json!({"chan_id": id, "scid_height": u64_of(c.get("chan_id")) >> 40, "remote_pubkey": str_or_empty(c.get("remote_pubkey")),
                "commitment_type": str_or_empty(c.get("commitment_type")), "unified_sigs": c.get("unified_sigs").cloned().unwrap_or(Value::Bool(false)),
                "active": c.get("active").cloned().unwrap_or(Value::Bool(false)), "capacity_sats": i64_of(c.get("capacity")),
-               "local_sats": i64_of(c.get("local_balance")), "usable": why.is_none(), "refused": why})
+               "local_sats": i64_of(c.get("local_balance")), "remote_sats": i64_of(c.get("remote_balance")), "usable": why.is_none(), "refused": why})
     }).collect();
     (ok, report)
 }

@@ -200,11 +200,16 @@ impl App {
         // the credit left with the shop, as a file's page says it: a visit spends it first
         let credit = crate::services::http_origin(&svc.seller).and_then(|o| self.credits().get(&o).copied())
             .map(|m| crate::app::credit_line(&shop, m)).unwrap_or_default();
+        // a video app's larger suggestion says what it is for
+        let why = if suggested > SUGGESTED_LIMIT && q.get("limit").is_none() {
+            "<p class=\"hint\" id=\"limit-why\">The limit filled in is about ten minutes of HD video at this shop's price. It is a ceiling, not a charge: \
+             you pay only for what you load, and you can lower it.</p>"
+        } else { "" };
         let b = format!("{warn}{credit}<section class=\"card primary\"><h2>Open {}'s app</h2>\
             <p>You use <strong>{}</strong> inside this page. What it loads is paid at {}, and stops at the limit you set here.</p>\
             <p class=\"small\">Shop address: {}</p>\
             <form method=\"post\" action=\"./app\">{}<input type=\"hidden\" name=\"u\" value=\"{}\"><input type=\"hidden\" name=\"b\" value=\"{}\">\
-            {}<div class=\"row\"><button>Open the app</button><a href=\"./browse\">Cancel</a></div></form></section>\
+            {}{why}<div class=\"row\"><button>Open the app</button><a href=\"./browse\">Cancel</a></div></form></section>\
             <p class=\"small\">The app runs apart from your wallet: it cannot see your keys, your rules or this page.</p>{}",
             esc(&shop), esc(&svc.name), esc(&svc.price_text), esc(&crate::app::stream_pages::host(&svc.seller)), App::csrf_input(ctx), esc(&entry), esc(&base), limit_field(suggested),
             self.identity_card(ctx, &svc.seller, &base, &entry));

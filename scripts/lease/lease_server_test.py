@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Tests of lease_server.py against a node in memory: python3 scripts/lease/lease_server_test.py"""
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lease_server as ls  # noqa: E402
+
+HOST = "02" + "ab" * 32
+OTHER = "03" + "cd" * 32
+
+
+class FakeLnd:
+    """A node that holds invoices and opens channels in memory."""
+
+    def __init__(self):
+        self.invoices = {}  # hash -> state
+        self.theirs = {HOST: 1, OTHER: 1}  # channels each host opened to us
+        self.points = set()
+        self.fail_open = None
+        self.fail_settle = False
+        self.opened, self.settled, self.cancelled = [], [], []
+
+    def channels_with(self, node):
+        return [(f"their{i}:0", False, 250_000) for i in range(self.theirs.get(node, 0))] + \
+               [(p, True, 500_000) for p in self.points if p.startswith(node[:8])]
+
+    def live_points(self):
+        return set(self.points)
+
+    def add_hold_invoice(self, payment_hash, sats, memo, expiry):
+        self.invoices[payment_hash] = "OPEN"
+        return f"lnxbt{sats}n1{payment_hash[:16]}"
+
+    def invoice_state(self, payment_hash):
+        return self.invoices[payment_hash]
+
+    def settle(self, preimage):
+        if self.fail_settle:
+            raise RuntimeError("lnd 500: try later")
+        h = hashlib.sha256(bytes.fromhex(preimage)).hexdigest()
+        assert self.invoices[h] == "ACCEPTED", "only a held payment is settled"
+        self.invoices[h] = "SETTLED"
+        self.settled.append(h)
+
+    def cancel(self, payment_hash):
+        assert self.invoices[payment_hash] != "SETTLED"
+        self.invoices[payment_hash] = "CANCELED"
+        self.cancelled.append(payment_hash)
+
+    def open_channel(self, node, sats):
+        if self.fail_open:
+            raise RuntimeError(self.fail_open)
+        p = f"{node[:8]}{len(self.opened):02d}:0"
+        self.points.add(p)
+        self.opened.append((node, sats))
+        return p
+
+
+class LeaseTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "leases.json")
+        self.lnd = FakeLnd()
+        self.t = [1_800_000_000]
+        self.leases = self.make()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def make(self, total=5_000_000, per_day=2):
+        return ls.Leases(self.lnd, self.path, 500_000, 5_000, total, per_day, now=lambda: self.t[0])
+
+    def refused(self, node, leases=None):
+        with self.assertRaises(ls.Refused) as c:
+            (leases or self.leases).quote(node)
+        return c.exception.error
+
+    def test_a_paid_quote_gets_its_channel_and_only_then_is_the_fee_taken(self):
+        q = self.leases.quote(HOST.upper())
+        self.assertEqual((q["fee_sats"], q["size_sats"]), (5_000, 500_000))
+        h = q["payment_hash"]
+        self.assertEqual(self.leases.status(h)["state"], "waiting")
+        self.leases.step()
+        self.assertEqual(self.lnd.opened, [], "nothing opens before the fee is held")
+        self.lnd.invoices[h] = "ACCEPTED"
+        self.leases.step()
+        self.assertEqual(self.lnd.opened, [(HOST, 500_000)])
+        self.assertEqual(self.lnd.settled, [h])
+        st = self.leases.status(h)
+        self.assertEqual((st["state"], st["funding_txid"]), ("open", HOST[:8] + "00"))
+        self.assertNotIn("preimage", json.load(open(self.path))["leases"][0], "a used preimage is not kept")
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertEqual(self.refused(HOST), "already")
+
+    def test_an_open_that_fails_cancels_the_held_payment(self):
+        h = self.leases.quote(HOST)["payment_hash"]
+        self.lnd.invoices[h] = "ACCEPTED"
+        self.lnd.fail_open = "lnd 500: not enough funds"
+        self.leases.step()
+        self.assertEqual((self.lnd.settled, self.lnd.cancelled), ([], [h]), "the host pays nothing")
+        st = self.leases.status(h)
+        self.assertEqual(st["state"], "cancelled")
+        self.assertIn("could not be opened", st["reason"])
+        self.lnd.fail_open = None
+        self.assertTrue(self.leases.quote(HOST)["invoice"], "and may ask again")
+
+    def test_only_a_host_with_its_own_channel_here_and_one_open_quote_each(self):
+        self.assertEqual(self.refused("02" + "ee" * 32), "no_channel")
+        self.assertEqual(self.refused("nonsense"), "node")
+        self.leases.quote(HOST)
+        self.assertEqual(self.refused(HOST), "quoted")
+
+    def test_an_unpaid_quote_is_cancelled_when_it_expires(self):
+        h = self.leases.quote(HOST)["payment_hash"]
+        self.t[0] += ls.QUOTE_S + 1
+        self.leases.step()
+        self.assertEqual((self.leases.status(h)["state"], self.lnd.cancelled), ("cancelled", [h]))
+
+    def test_the_caps_hold_also_for_a_quote_paid_after_the_room_went(self):
+        small = self.make(total=500_000)
+        a = small.quote(HOST)["payment_hash"]
+        b = small.quote(OTHER)["payment_hash"]  # quoted while there was room
+        self.lnd.invoices[a] = self.lnd.invoices[b] = "ACCEPTED"
+        small.step()
+        self.assertEqual(len(self.lnd.opened), 1, "one lease fits the total")
+        self.assertEqual(sorted([small.status(a)["state"], small.status(b)["state"]]), ["cancelled", "open"])
+        self.assertEqual(len(self.lnd.cancelled), 1, "the second host's held payment is given back")
+        # a lease whose channel has closed makes room again
+        self.lnd.points.clear()
+        self.t[0] += 86_400
+        self.assertTrue(small.quote(OTHER))
+
+    def test_no_more_than_the_days_leases(self):
+        one = self.make(per_day=1)
+        h = one.quote(HOST)["payment_hash"]
+        self.lnd.invoices[h] = "ACCEPTED"
+        one.step()
+        self.assertEqual(self.refused(OTHER, one), "cap_day")
+        self.t[0] += 86_400
+        self.assertTrue(one.quote(OTHER))
+
+    def test_a_settle_that_fails_is_tried_again_and_the_state_survives_a_restart(self):
+        h = self.leases.quote(HOST)["payment_hash"]
+        self.lnd.invoices[h] = "ACCEPTED"
+        self.lnd.fail_settle = True
+        self.leases.step()
+        self.assertEqual((len(self.lnd.opened), self.leases.status(h)["state"]), (1, "opening"))
+        self.lnd.fail_settle = False
+        again = self.make()  # a restart reads the file
+        again.step()
+        self.assertEqual((len(self.lnd.opened), again.status(h)["state"], self.lnd.settled), (1, "open", [h]), "no second channel")
+
+    def test_over_http(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), ls.handler_for(self.leases))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def call(path, body=None):
+            req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(), method="POST" if body is not None else "GET")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        try:
+            self.assertEqual(call("/lease/terms"), (200, {"fee_sats": 5_000, "size_sats": 500_000}))
+            s, q = call("/lease/quote", {"node": HOST})
+            self.assertEqual(s, 200)
+            self.assertEqual(call("/lease/status?hash=" + q["payment_hash"]), (200, {"state": "waiting"}))
+            self.assertEqual(call("/lease/quote", {"node": "02" + "ee" * 32})[0], 403)
+            self.assertEqual(call("/lease/quote", {"node": HOST})[0], 409)
+            self.assertEqual(call("/lease/status?hash=zz")[0], 400)
+            self.assertEqual(call("/elsewhere")[0], 404)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

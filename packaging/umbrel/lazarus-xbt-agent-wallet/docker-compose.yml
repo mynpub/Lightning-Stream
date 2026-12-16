@@ -45,7 +45,7 @@ services:
       APP_PORT: 8480
 
   init:
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-4c7f5526e61c@sha256:eb6f761a34bfb2f303ec29a11cffa4eeed0bff9758ec5b942bdf86e45ccb3fe3
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-3d93675794a5@sha256:ca77e2df63536c7d9a9c50022cecd83ded52be9882b1ef403b599c8b9c6a2579
     user: "0:0"
     restart: "no"
     network_mode: none
@@ -68,7 +68,7 @@ services:
 
   witness:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-4c7f5526e61c@sha256:8bd10aeb058c654bc176ada7ac45135d145164343707ae5cec06ba640fd736a6
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-3d93675794a5@sha256:1dbea1e45434783cc0d9d5aadd9d32e03d14382f55b19e98981a3981f912a2a3
     network_mode: none
     stop_grace_period: 30s
     volumes:
@@ -77,7 +77,7 @@ services:
 
   signer:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-4c7f5526e61c@sha256:62ec67ec72c46a7169700b02222368a7b9f09643e61146f37cb8c5895e6cd562
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-3d93675794a5@sha256:b6aa0be9b0ad77e10f91c0e668a72f1461a884841eca61cce5d4be93db67c62e
     entrypoint: ["/usr/bin/xbt-supervise", "--watch", "/data/run/ln/rail.macaroon", "--watch", "/data/lightning/tls.cert", "--", "/usr/bin/xbt-signer"]
     stop_grace_period: 1m
     environment:
@@ -98,7 +98,7 @@ services:
 
   mcp:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-4c7f5526e61c@sha256:63edb3b50632d7309569c9b8f3383f3faebb01c738092bfe70fd4e09e138bd67
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-3d93675794a5@sha256:896b03823773f17e02569d39ee1d6d78801daabbdd1269944c110e3f6fb59d52
     stop_grace_period: 30s
     environment:
       # an over-threshold payment waits this long for the owner's approval in the UI
@@ -118,7 +118,7 @@ services:
 
   ui:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-4c7f5526e61c@sha256:98b2fa67fca106ad81849ba95840a76b333988a7d63b38ed8908b075b2e5ca86
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-3d93675794a5@sha256:cf3fbcc29da3ffc3544f38b53fd5e9542280afef15684510c46836dfad55d241
     stop_grace_period: 15s
     environment:
       XBT_UI_PASSWORD_FILE: /data/ui/secrets/xbt-ui-password
