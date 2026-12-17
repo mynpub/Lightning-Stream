@@ -1085,8 +1085,15 @@ in
     systemd.services.lightning-stream-node-keys = mkIf (cfg.lightning.adminMacaroon != null) {
       description = "Lightning Stream: the app's narrow macaroons, baked by the Lightning node";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "lightning-stream.service" ];
-      after = [ "lightning-stream.service" ] ++ lightningUnits;
+      # ordered after the app, not tied to it: with Requires= the path unit's start of this one-shot pulled a start of
+      # the app into the transaction, which replaced the stop a system update had queued, so the app kept its old
+      # containers. The one-shot needs only Docker: compose brings up what it depends on.
+      requires = [ "docker.service" ];
+      after = [
+        "docker.service"
+        "lightning-stream.service"
+      ] ++ lightningUnits;
+      restartIfChanged = false;
       environment = {
         HOME = dir;
         DOCKER_CONFIG = "${dir}/.docker";
