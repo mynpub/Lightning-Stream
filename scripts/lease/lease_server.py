@@ -50,7 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MEMO = "Room to be paid"
 QUOTE_S = 900  # how long a quote may be paid
 PROOF_MOST = 250  # transactions behind a funding handed to a buyer: its wallet looks up at most 256
-PROOF_ITEM_MOST = 11_000  # one of them, as JSON, in bytes: a buyer's wallet reads at most 12,000 of an answer
+PROOF_PART = 8_000  # hex characters of a transaction in one answer: a buyer's wallet reads at most 12,000 bytes of one
 MAX_OPEN_QUOTES = 20  # unpaid quotes at once: a free page must not fill the node with invoices
 NODE_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
 HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -311,9 +311,10 @@ class Leases:
                     return out
         raise Refused(404, "unknown", "no such quote")
 
-    def proof(self, payment_hash, i):
-        """Item `i` of the transactions behind the lease's funding, and how many there are: `{"count", "raw", "proof"}`
-        (`count` 0: none are needed; an item too large for one answer comes without its `raw`)."""
+    def proof(self, payment_hash, i, part=0):
+        """Item `i` of the transactions behind the lease's funding, and how many there are: `{"count", "parts", "raw",
+        "proof"}` (`count` 0: none are needed). A large transaction comes in `parts` pieces of its hex, asked for one
+        by one (`part`); the proof comes with the first."""
         if self.chain is None:
             raise Refused(404, "no_proofs", "this seller hands over no funding proofs")
         with self.lock:
@@ -328,8 +329,14 @@ class Leases:
         if not 0 <= i < max(len(items), 1):
             raise Refused(400, "i", "no such item")
         out = {"count": len(items)}
-        if items and len(json.dumps(items[i])) <= PROOF_ITEM_MOST:
-            out.update(items[i])
+        if items:
+            raw = items[i]["raw"]
+            parts = max(1, -(-len(raw) // PROOF_PART))
+            if not 0 <= part < parts:
+                raise Refused(400, "part", "no such part")
+            out.update(parts=parts, raw=raw[part * PROOF_PART:(part + 1) * PROOF_PART])
+            if part == 0:
+                out["proof"] = items[i]["proof"]
         return out
 
     def cancel(self, r, reason):
@@ -436,10 +443,10 @@ def handler_for(leases):
                 return self.run(lambda: leases.status(h))
             if u.path == "/lease/proof":
                 q = urllib.parse.parse_qs(u.query)
-                h, i = q.get("hash", [""])[0].lower(), q.get("i", ["0"])[0]
-                if not HASH.match(h) or not i.isdigit() or len(i) > 4:
-                    return self.answer(400, {"error": "hash", "reason": "hash is a payment hash (64 hex characters) and i a number"})
-                return self.run(lambda: leases.proof(h, int(i)))
+                h, i, part = q.get("hash", [""])[0].lower(), q.get("i", ["0"])[0], q.get("part", ["0"])[0]
+                if not HASH.match(h) or not i.isdigit() or len(i) > 4 or not part.isdigit() or len(part) > 4:
+                    return self.answer(400, {"error": "hash", "reason": "hash is a payment hash (64 hex characters), i and part numbers"})
+                return self.run(lambda: leases.proof(h, int(i), int(part)))
             self.answer(404, {"error": "not_found", "reason": "no such page"})
 
         def do_POST(self):

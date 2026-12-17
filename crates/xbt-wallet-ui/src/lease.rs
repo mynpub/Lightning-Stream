@@ -20,6 +20,8 @@ pub const FILE: &str = "lease.json";
 const MAX_FEE_SATS: i64 = 100_000;
 /// The most transactions of a funding's proof asked of a seller (the wallet looks up at most 256).
 const PROOF_MOST: usize = 250;
+/// The most pieces one of them comes in (8,000 hex characters each: the wallet takes transactions up to 400,000 bytes).
+const PROOF_PARTS_MOST: u64 = 100;
 /// A paid lease is shown as opening for this long at most; one whose funding proof is still to be fetched is kept
 /// (and asked for) up to [`PROOF_WAIT_S`].
 const SHOWN_PAID_S: i64 = 2 * 86_400;
@@ -260,16 +262,26 @@ impl App {
         let Some(hash) = l["payment_hash"].as_str().map(str::to_string) else { return };
         let (mut items, mut i, mut count) = (vec![], 0usize, 1usize);
         while i < count.min(PROOF_MOST) {
-            match self.lease_ask("GET", &format!("/lease/proof?hash={hash}&i={i}"), None) {
-                Ok(v) => {
-                    count = v["count"].as_u64().unwrap_or(0) as usize;
-                    if v["raw"].is_string() && v["proof"].is_string() {
-                        items.push(json!({"raw": v["raw"], "proof": v["proof"]}));
+            // a large transaction comes in pieces of its hex; its proof with the first
+            let (mut raw, mut proof, mut part, mut parts) = (String::new(), Value::Null, 0u64, 1u64);
+            while part < parts.min(PROOF_PARTS_MOST) {
+                match self.lease_ask("GET", &format!("/lease/proof?hash={hash}&i={i}&part={part}"), None) {
+                    Ok(v) => {
+                        count = v["count"].as_u64().unwrap_or(0) as usize;
+                        parts = v["parts"].as_u64().unwrap_or(1);
+                        raw.push_str(v["raw"].as_str().unwrap_or(""));
+                        if part == 0 {
+                            proof = v["proof"].clone();
+                        }
                     }
+                    // a seller that hands none over is not asked again
+                    Err(e) if e.contains("hands over no funding proofs") => return self.lease_proof_mark(&hash, "none"),
+                    Err(_) => return,
                 }
-                // a seller that hands none over is not asked again
-                Err(e) if e.contains("hands over no funding proofs") => return self.lease_proof_mark(&hash, "none"),
-                Err(_) => return,
+                part += 1;
+            }
+            if !raw.is_empty() && proof.is_string() {
+                items.push(json!({"raw": raw, "proof": proof}));
             }
             i += 1;
         }

@@ -204,9 +204,16 @@ class LeaseTests(unittest.TestCase):
         self.leases.step()
         row = next(r for r in self.leases.rows if r["payment_hash"] == h)
         self.leases.proofs[row["channel_point"]] = items
-        self.assertEqual(self.leases.proof(h, 1), dict(want[1], count=3))
+        self.assertEqual(self.leases.proof(h, 1), dict(want[1], count=3, parts=1))
         with self.assertRaises(ls.Refused):
             self.leases.proof(h, 3)
+        # a large transaction comes in pieces, its proof with the first
+        big = "ab" * 9_000
+        self.leases.proofs[row["channel_point"]] = [{"raw": big, "proof": "p"}]
+        got = [self.leases.proof(h, 0, k) for k in range(3)]
+        self.assertEqual(([g["parts"] for g in got], "".join(g["raw"] for g in got), ["proof" in g for g in got]), ([3, 3, 3], big, [True, False, False]))
+        with self.assertRaises(ls.Refused):
+            self.leases.proof(h, 0, 3)
 
     def test_a_block_proof_is_the_nodes_merkle_block(self):
         # Bitcoin block 100000 (4 transactions): the proof of its second, as bitcoind's gettxoutproof gives it
