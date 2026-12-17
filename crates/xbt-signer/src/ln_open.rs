@@ -34,6 +34,21 @@ pub trait OpenBackend: Send + Sync {
     fn open(&self, pubkey: &str, txid: &str, vout: u32, sat_per_vbyte: u64) -> Result<String>;
     /// `GET /v1/channels/pending`: the channels still opening.
     fn pending(&self) -> Result<Vec<Value>>;
+    /// The channels that are closing ([`closing_of`]); a node that is not asked: none.
+    fn closing(&self) -> Result<Value> {
+        Ok(json!({"count": 0, "sats": 0, "blocks": 0}))
+    }
+}
+
+/// The channels that are closing, from the node's `GET /v1/channels/pending`: how many, the sats of ours still held in
+/// them, and the most blocks until the last of it is ours to spend again (0: only confirmations to wait for).
+pub fn closing_of(pending: &Value) -> Value {
+    let n = |v: &Value| v.as_str().and_then(|s| s.parse::<i64>().ok()).or(v.as_i64()).unwrap_or(0);
+    let list = |k: &str| pending.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let (waiting, forced) = (list("waiting_close_channels"), list("pending_force_closing_channels"));
+    let sats: i64 = waiting.iter().chain(forced.iter()).map(|c| n(&c["limbo_balance"]).max(0)).sum();
+    let blocks = forced.iter().map(|c| n(&c["blocks_til_maturity"])).max().unwrap_or(0).max(0);
+    json!({"count": waiting.len() + forced.len(), "sats": sats, "blocks": blocks})
 }
 
 /// Why a macaroon is not an open key, if it is not: a permission missing, or (as `strict`, on mainnet)
@@ -122,6 +137,10 @@ impl OpenBackend for LndOpen {
 
     fn pending(&self) -> Result<Vec<Value>> {
         Ok(self.rest.get("/v1/channels/pending")?.get("pending_open_channels").and_then(Value::as_array).cloned().unwrap_or_default())
+    }
+
+    fn closing(&self) -> Result<Value> {
+        Ok(closing_of(&self.rest.get("/v1/channels/pending")?))
     }
 }
 
@@ -317,6 +336,15 @@ mod tests {
 
 #[cfg(test)]
 mod fee_tests {
+    #[test]
+    fn closing_channels_are_counted_with_what_they_hold_and_the_longest_wait() {
+        let p = serde_json::json!({"pending_open_channels": [{}],
+            "waiting_close_channels": [{"limbo_balance": "1200"}],
+            "pending_force_closing_channels": [{"limbo_balance": "250000", "blocks_til_maturity": 131}, {"limbo_balance": "10", "blocks_til_maturity": -3}]});
+        assert_eq!(super::closing_of(&p), serde_json::json!({"count": 3, "sats": 251_210, "blocks": 131}));
+        assert_eq!(super::closing_of(&serde_json::json!({})), serde_json::json!({"count": 0, "sats": 0, "blocks": 0}));
+    }
+
     use super::*;
 
     #[test]
