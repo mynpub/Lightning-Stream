@@ -171,8 +171,16 @@ class Leases:
             raise Refused(400, "node", "node must be a node key: 66 hex characters")
         with self.lock:
             now = self.now()
-            if any(r["node"] == node and r["state"] == "waiting" and r["expires"] > now for r in self.rows):
-                raise Refused(409, "quoted", "a quote for this node is still open: pay it, or wait for it to expire")
+            # an open quote nobody is paying is replaced: a host that lost it, or cannot pay it, is not left to wait it out
+            for r in [r for r in self.rows if r["node"] == node and r["state"] == "waiting"]:
+                try:
+                    unpaid = self.lnd.invoice_state(r["payment_hash"]) in ("OPEN", "CANCELED")
+                except RuntimeError:
+                    unpaid = False
+                if unpaid:
+                    self.cancel(r, "replaced by a new quote")
+                if r["state"] == "waiting":
+                    raise Refused(409, "quoted", "a payment for this node's quote is on its way: wait for it")
             if sum(1 for r in self.rows if r["state"] == "waiting") >= MAX_OPEN_QUOTES:
                 raise Refused(429, "busy", "too many open quotes: try again in a few minutes")
             # a host that funded a channel here first: no lease for a stranger's node
