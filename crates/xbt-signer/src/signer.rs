@@ -245,6 +245,8 @@ pub struct Signer {
     /// Funding verdicts by funding, with the hash of the block each was reached on (AGP-066), kept on
     /// disk too, so a pruned node can still use a channel whose blocks it no longer has.
     pub(crate) ln_funding: crate::ln_funding::Kept,
+    /// Transactions behind fundings that our node no longer has, handed over and checked ([`crate::ln_funding_extra`]).
+    pub(crate) ln_funding_extra: crate::ln_funding_extra::Extra,
     /// Stream tickets ([`crate::ticket_rail`]): the book (opened when first needed), what kept it
     /// from coming up at start, the seed once read, and whether the node's payment list has been
     /// read to its end since this process started.
@@ -396,11 +398,12 @@ impl Signer {
         let funding = crate::ln_open::FundingLog::open(&run.join(crate::ln_open::LOG_FILE));
         let ln_book = LnBook::open(&run.join("ln_payments.json"))?;
         let ln_funding = crate::ln_funding::Kept::open(&run.join(crate::ln_funding::KEPT_FILE));
+        let ln_funding_extra = crate::ln_funding_extra::Extra::open(&run.join(crate::ln_funding_extra::FILE));
         let seller_blocks = crate::seller_block::SellerBlocks::open(&run);
         let s = Arc::new(Self { root: root.into(), run, config: RwLock::new(config), engine, node, chain, hrp, mining, sock_path,
                                 human_pubkey: RwLock::new(human_pubkey), spend: Mutex::new(()), approval_outcomes: Mutex::new(HashMap::new()), boot_policy: raw,
                                 keystore, sigaudit, anchor, hot, legacy_channels, net: Mutex::new(None), watch_interval,
-                                ln, ln_error, ln_open, ln_open_error, funding, ln_book, ln_funding, tickets: Mutex::new(None),
+                                ln, ln_error, ln_open, ln_open_error, funding, ln_book, ln_funding, ln_funding_extra, tickets: Mutex::new(None),
                                 ticket_error: Mutex::new(None), ticket_seed: Mutex::new(None), ticket_synced: std::sync::atomic::AtomicBool::new(false),
                                 ticket_pace: crate::ticket_rail::Pace::default(), ln_channels_out: Mutex::new(None), ln_last_out: Mutex::new(None), tip_seen: Mutex::new(None), tip_asking: std::sync::atomic::AtomicBool::new(false), ticket_refreshing: Mutex::new(HashSet::new()), ticket_off_channel: Mutex::new(HashMap::new()), ticket_queued: Mutex::new(Default::default()),
                                 ticket_wire: opts.ticket_wire.clone().unwrap_or_else(|| Arc::new(crate::ticket_pay::UreqWire::with_root(root))),
@@ -717,6 +720,7 @@ impl Signer {
             "deposit_status" => sanitize(self.deposit_status(p)),
             "funding_address" => sanitize(self.funding_address()),
             "funding_status" => sanitize(self.funding_status()),
+            "ln_funding_proof" => sanitize(self.ln_funding_proof(p)),
             "funding_order_set" => {
                 let _g = self.lock();
                 sanitize(self.funding_order_set(p))
@@ -1013,6 +1017,29 @@ impl Signer {
     fn forward_confirmations(&self, txid: &str) -> Option<i64> {
         let v = self.node.call("gettxout", json!([txid, 0, true])).ok()?;
         v.get("confirmations").and_then(|c| py_int(Some(c)))
+    }
+
+    /// `ln_funding_proof`: transactions behind a channel's funding, each with the proof of its block (`items`: a list
+    /// of `{"raw", "proof"}`, hex), for a node that has pruned them. Each is checked on our own node
+    /// ([`crate::ln_funding_extra::verify`]) and kept; the funding proof then reads them where the node gives nothing.
+    /// Anyone may hand them over: nothing is taken on the sender's word, and nothing is paid or signed by this.
+    fn ln_funding_proof(&self, p: &Value) -> Value {
+        let items = p.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        if items.is_empty() || items.len() > crate::ln_funding_extra::MAX_CALL {
+            return json!({"ok": false, "reason": format!("items: 1 to {} transactions, each with its proof", crate::ln_funding_extra::MAX_CALL)});
+        }
+        let (mut good, mut refused) = (vec![], vec![]);
+        for it in &items {
+            match crate::ln_funding_extra::verify(&*self.node, &str_or_empty(it.get("raw")), &str_or_empty(it.get("proof"))) {
+                Ok(v) => good.push(v),
+                Err(e) => refused.push(trunc(&e.msg, 200)),
+            }
+        }
+        let checked = good.len();
+        match self.ln_funding_extra.keep(good) {
+            Ok(new) => json!({"ok": true, "checked": checked, "new": new, "refused": refused, "kept": self.ln_funding_extra.len()}),
+            Err(e) => json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        }
     }
 
     /// `funding_status`: whether the app can open channels, the deposits it forwarded (with their confirmations and
