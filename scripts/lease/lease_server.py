@@ -45,6 +45,9 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# The invoice's description, word for word what the app gives its wallet with the invoice: the wallet refuses an invoice
+# that says anything else.
+MEMO = "Room to be paid"
 QUOTE_S = 900  # how long a quote may be paid
 MAX_OPEN_QUOTES = 20  # unpaid quotes at once: a free page must not fill the node with invoices
 NODE_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
@@ -178,7 +181,7 @@ class Leases:
             self.room(node)
             preimage = os.urandom(32).hex()
             payment_hash = hashlib.sha256(bytes.fromhex(preimage)).hexdigest()
-            invoice = self.lnd.add_hold_invoice(payment_hash, self.fee, f"Inbound capacity: a {self.size} sat channel to {node[:12]}", QUOTE_S)
+            invoice = self.lnd.add_hold_invoice(payment_hash, self.fee, MEMO, QUOTE_S)
             row = {"node": node, "payment_hash": payment_hash, "preimage": preimage, "invoice": invoice, "state": "waiting", "ts": int(now),
                    "expires": int(now) + QUOTE_S}
             self.rows.append(row)
