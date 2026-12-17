@@ -847,7 +847,7 @@ impl PolicyEngine {
         if rental {
             return Ok(decide(Allow, "ok", "inside the task's own limits (tickets.tasks.*.rental)".into(), None, None));
         }
-        if p.amount_sats > cfg.max_per_tx_sats {
+        if !signed && p.amount_sats > cfg.max_per_tx_sats {
             return Ok(decide(Deny, "max_per_tx", format!("{} sats exceeds max_per_tx {}", p.amount_sats, cfg.max_per_tx_sats), None, None));
         }
         // AGP-089: what this payment adds is the caller's or a seller's number; a sum that does not
