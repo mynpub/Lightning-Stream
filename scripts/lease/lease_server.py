@@ -205,7 +205,7 @@ def pinned(vin):
 
 def funding_proof(chain, txid, split_height, most=PROOF_MOST):
     """The transactions behind the funding `txid` that a buyer's pruned node needs to prove it is of this chain alone:
-    each as `{"raw", "proof"}` (hex; the proof is the node's `gettxoutproof`). Breadth first from the funding's
+    each as `{"raw", "proof", "height"}` (hex; the proof is in the form of the node's `gettxoutproof`; the height is its block's). Breadth first from the funding's
     inputs, as the buyer's wallet searches: a branch ends at a coinbase (given, since it is what pins), at an input
     that pins by itself, and below the split. The buyer checks every one on its own node; this list only saves it
     from needing the old blocks."""
@@ -220,7 +220,8 @@ def funding_proof(chain, txid, split_height, most=PROOF_MOST):
             seen.add(prev)
             p = chain.call("getrawtransaction", prev, 1)
             block = p["blockhash"]
-            out.append({"raw": p["hex"], "proof": merkle_proof(chain.call("getblockheader", block, False), chain.call("getblock", block, 1)["tx"], prev)})
+            blk = chain.call("getblock", block, 1)
+            out.append({"raw": p["hex"], "height": blk["height"], "proof": merkle_proof(chain.call("getblockheader", block, False), blk["tx"], prev)})
             if not coin.get("generated"):
                 queue.append(prev)
             if len(out) >= most:
@@ -336,7 +337,7 @@ class Leases:
                 raise Refused(400, "part", "no such part")
             out.update(parts=parts, raw=raw[part * PROOF_PART:(part + 1) * PROOF_PART])
             if part == 0:
-                out["proof"] = items[i]["proof"]
+                out.update(proof=items[i]["proof"], height=items[i]["height"])
         return out
 
     def cancel(self, r, reason):

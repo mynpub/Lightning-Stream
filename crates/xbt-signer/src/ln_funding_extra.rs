@@ -12,7 +12,9 @@
 //! - the proof beside it (the node's `gettxoutproof` format) is accepted by **the signer's own node**
 //!   (`verifytxoutproof`), which checks the merkle branch against a block header on its best chain, and the
 //!   transaction's txid is among those the proof commits to. A pruned node keeps every header, so it can;
-//! - the header the proof carries is our node's block at its height (asked by hash, then by height).
+//! - the header the proof carries is, byte for byte, the header of our node's best-chain block at the height the
+//!   sender names (the node's own header for that height is read and compared: nothing here hashes a header, whose
+//!   form and hash are the chain's own).
 //!
 //! What the funding proof then reads of such a transaction is only what its txid commits to: its inputs'
 //! outpoints and scriptSigs, its outputs, whether it is a coinbase, and the height of its block. Its witnesses,
@@ -28,7 +30,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use xbt_primitives::hash::{display_hex, dsha256};
 use xbt_primitives::tx::Tx;
 
 use crate::node::{self, Node};
@@ -52,8 +53,9 @@ pub struct Item {
     pub height: i64,
 }
 
-/// `raw` (hex) with its `proof` (hex, the node's `gettxoutproof`), checked on `node`: the txid and what is kept.
-pub fn verify(node: &dyn Node, raw: &str, proof: &str) -> Result<(String, Item)> {
+/// `raw` (hex) with its `proof` (hex, the node's `gettxoutproof`) and the `height` of its block, checked on `node`:
+/// the txid and what is kept.
+pub fn verify(node: &dyn Node, raw: &str, proof: &str, height: i64) -> Result<(String, Item)> {
     let bad = |m: &str| err("funding_proof", m.to_string());
     if raw.len() > MAX_RAW * 2 || proof.len() > MAX_PROOF * 2 {
         return Err(bad("a transaction or proof too large to be one"));
@@ -63,17 +65,17 @@ pub fn verify(node: &dyn Node, raw: &str, proof: &str) -> Result<(String, Item)>
         return Err(bad("a 64-byte transaction proves nothing: it can be an inner node of the merkle tree"));
     }
     let txid = tx.txid();
-    let header = hex::decode(proof).ok().filter(|p| p.len() > 80).map(|p| p[..80].to_vec()).ok_or_else(|| bad("not a proof"))?;
-    let block = display_hex(&dsha256(&header));
-    let said = node.call("verifytxoutproof", json!([proof])).map_err(|e| bad(&format!("our node does not accept the proof: {}", e.msg)))?;
+    let proof = proof.to_ascii_lowercase();
+    // our node's block at that height, and its header as the node serializes it: the proof must begin with it
+    let block = u64::try_from(height).ok().and_then(|h| node::block_hash(node, h).ok()).ok_or_else(|| bad("our node has no block at that height"))?;
+    let header = node.call("getblockheader", json!([block, false])).ok().and_then(|h| h.as_str().map(str::to_ascii_lowercase)).filter(|h| h.len() >= 160)
+        .ok_or_else(|| bad("our node gave no header for that block"))?;
+    if !proof.starts_with(&header) || proof.len() == header.len() {
+        return Err(bad("the proof is not of our node's block at that height"));
+    }
+    let said = node.call("verifytxoutproof", json!([&proof])).map_err(|e| bad(&format!("our node does not accept the proof: {}", e.msg)))?;
     if !said.as_array().is_some_and(|a| a.iter().any(|t| t.as_str() == Some(txid.as_str()))) {
         return Err(bad("the proof is not of this transaction"));
-    }
-    let height = node.call("getblockheader", json!([block])).ok().and_then(|h| h.get("height").and_then(Value::as_i64))
-        .ok_or_else(|| bad("our node does not know the proof's block"))?;
-    let at = u64::try_from(height).ok().and_then(|h| node::block_hash(node, h).ok());
-    if at.as_deref() != Some(block.as_str()) {
-        return Err(bad("the proof's block is not on our node's best chain"));
     }
     Ok((txid, Item { raw: raw.to_ascii_lowercase(), block, height }))
 }
@@ -193,8 +195,9 @@ mod tests {
     }
 
     impl Pruned {
+        /// The chain's own block hash: here, a number of the height (nothing in the signer derives it from a header).
         fn hash(&self, h: i64) -> String {
-            display_hex(&dsha256(&self.blocks[&h].0))
+            format!("{:064x}", 0xb10c_0000_0000u64 + h as u64)
         }
 
         fn height(&self, bh: &str) -> Option<i64> {
@@ -216,7 +219,9 @@ mod tests {
             let gone = || Err(err(node::REFUSED, r#"{"code":-1,"message":"Block not available"}"#.to_string()));
             match method {
                 "getblockhash" => p[0].as_i64().filter(|h| self.blocks.contains_key(h)).map(|h| json!(self.hash(h))).ok_or_else(|| err(node::REFUSED, "no block".to_string())),
-                "getblockheader" => self.height(p[0].as_str().unwrap_or("")).map(|h| json!({"height": h})).ok_or_else(|| err(node::REFUSED, "no header".to_string())),
+                "getblockheader" => self.height(p[0].as_str().unwrap_or(""))
+                    .map(|h| if p.get(1) == Some(&json!(false)) { json!(hex::encode(&self.blocks[&h].0)) } else { json!({"height": h}) })
+                    .ok_or_else(|| err(node::REFUSED, "no header".to_string())),
                 "verifytxoutproof" => {
                     let raw = hex::decode(p[0].as_str().unwrap_or("")).unwrap_or_default();
                     let h = self.blocks.iter().find(|(_, (hd, _))| raw.starts_with(hd)).map(|(h, _)| *h).ok_or_else(|| err(node::REFUSED, "Block not found in chain".to_string()))?;
@@ -290,8 +295,8 @@ mod tests {
         assert!(matches!(&alone, Funding::Unknown(why) if why.contains("could not return")), "{alone:?}");
         // the two transactions behind it, each with the proof of its block
         let raw = |h: i64, i: usize| node.blocks[&h].1[i].to_hex();
-        let mid = verify(&node, &raw(979_000, 1), &node.proof(979_000)).unwrap();
-        let coinbase = verify(&node, &raw(970_000, 0), &node.proof(970_000)).unwrap();
+        let mid = verify(&node, &raw(979_000, 1), &node.proof(979_000), 979_000).unwrap();
+        let coinbase = verify(&node, &raw(970_000, 0), &node.proof(970_000), 970_000).unwrap();
         assert_eq!((mid.1.height, coinbase.1.height), (979_000, 970_000));
         // the middle one alone: its coin's transaction is still missing
         assert_eq!(extra.keep(vec![mid.clone()]).unwrap(), 1);
@@ -313,22 +318,27 @@ mod tests {
         let (node, _, _) = chain();
         let mid = node.blocks[&979_000].1[1].to_hex();
         // a proof of another block, a proof the node refuses, a transaction that is not in the proof's block
-        assert!(verify(&node, &mid, &node.proof(970_000)).unwrap_err().msg.contains("not of this transaction"));
-        assert!(verify(&node, &mid, &hex::encode([7u8; 120])).unwrap_err().msg.contains("does not accept"));
-        assert!(verify(&node, "00", &node.proof(979_000)).unwrap_err().msg.contains("not a transaction"));
+        assert!(verify(&node, &mid, &node.proof(970_000), 970_000).unwrap_err().msg.contains("not of this transaction"));
+        // a proof of another block than the one at the height named, a height our node has no block at, a proof that is only a header
+        assert!(verify(&node, &mid, &node.proof(979_000), 970_000).unwrap_err().msg.contains("not of our node's block at that height"));
+        assert!(verify(&node, &mid, &node.proof(979_000), 555).unwrap_err().msg.contains("no block at that height"));
+        assert!(verify(&node, &mid, &hex::encode([2u8; 80]), 979_000).unwrap_err().msg.contains("not of our node's block"));
+        // a proof the node refuses (the header is right, the rest is not)
+        assert!(verify(&node, &mid, &(hex::encode([2u8; 80]) + "0707"), 979_000).unwrap_err().msg.contains("does not accept"));
+        assert!(verify(&node, "00", &node.proof(979_000), 979_000).unwrap_err().msg.contains("not a transaction"));
         let stranger = Tx::new(2, vec![TxIn::new(OutPoint::new([5u8; 32], 1), 0)], vec![TxOut::new(5, vec![0x51])], 0);
-        assert!(verify(&node, &stranger.to_hex(), &node.proof(979_000)).is_err());
+        assert!(verify(&node, &stranger.to_hex(), &node.proof(979_000), 979_000).is_err());
         // a transaction of 64 bytes is refused whatever its proof says
         let tiny = Tx::new(2, vec![TxIn::new(OutPoint::new([5u8; 32], 1), 0)], vec![TxOut::new(5, vec![0x51; 4])], 0);
         assert_eq!(tiny.serialize_with(false).len(), 64);
-        assert!(verify(&node, &tiny.to_hex(), &node.proof(979_000)).unwrap_err().msg.contains("64-byte"));
+        assert!(verify(&node, &tiny.to_hex(), &node.proof(979_000), 979_000).unwrap_err().msg.contains("64-byte"));
         // the node's own answer comes first: a kept transaction answers only where the node gave nothing
         let dir = tempfile::tempdir().unwrap();
         let extra = Extra::open(&dir.path().join(FILE));
         let funding = &node.blocks[&986_000].1[1];
         let with = WithExtra { node: &node, extra: &extra };
         assert!(with.call("getrawtransaction", json!([funding.txid(), 2, node.hash(986_000)])).unwrap().get("source").is_none());
-        extra.keep(vec![verify(&node, &mid, &node.proof(979_000)).unwrap()]).unwrap();
+        extra.keep(vec![verify(&node, &mid, &node.proof(979_000), 979_000).unwrap()]).unwrap();
         let mid_id = node.blocks[&979_000].1[1].txid();
         let a = with.call("getrawtransaction", json!([mid_id, 2, node.hash(979_000)])).unwrap();
         assert_eq!(a["source"], "handed over with a block proof");

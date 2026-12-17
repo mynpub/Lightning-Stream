@@ -188,10 +188,10 @@ class LeaseTests(unittest.TestCase):
             def call(self, method, *p):
                 if method == "getrawtransaction":
                     return self.txs[p[0]]
-                return "00" * 80 if method == "getblockheader" else {"tx": self.block(p[0])}
+                return "00" * 80 if method == "getblockheader" else {"tx": self.block(p[0]), "height": 970_000}
 
         node = Node()
-        want = [{"raw": t["hex"], "proof": ls.merkle_proof("00" * 80, node.block(t["blockhash"]), k)} for k, t in ((A, node.txs[A]), (C, node.txs[C]), (B, node.txs[B]))]
+        want = [{"raw": t["hex"], "height": 970_000, "proof": ls.merkle_proof("00" * 80, node.block(t["blockhash"]), k)} for k, t in ((A, node.txs[A]), (C, node.txs[C]), (B, node.txs[B]))]
         items = ls.funding_proof(node, F, 961_640)
         self.assertEqual(items, want)
         self.assertEqual(len(ls.funding_proof(node, F, 961_640, most=2)), 2)
@@ -209,7 +209,7 @@ class LeaseTests(unittest.TestCase):
             self.leases.proof(h, 3)
         # a large transaction comes in pieces, its proof with the first
         big = "ab" * 9_000
-        self.leases.proofs[row["channel_point"]] = [{"raw": big, "proof": "p"}]
+        self.leases.proofs[row["channel_point"]] = [{"raw": big, "proof": "p", "height": 5}]
         got = [self.leases.proof(h, 0, k) for k in range(3)]
         self.assertEqual(([g["parts"] for g in got], "".join(g["raw"] for g in got), ["proof" in g for g in got]), ([3, 3, 3], big, [True, False, False]))
         with self.assertRaises(ls.Refused):

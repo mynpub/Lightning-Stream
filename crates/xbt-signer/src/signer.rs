@@ -1020,7 +1020,7 @@ impl Signer {
     }
 
     /// `ln_funding_proof`: transactions behind a channel's funding, each with the proof of its block (`items`: a list
-    /// of `{"raw", "proof"}`, hex), for a node that has pruned them. Each is checked on our own node
+    /// of `{"raw", "proof", "height"}`: hex, and the block's height), for a node that has pruned them. Each is checked on our own node
     /// ([`crate::ln_funding_extra::verify`]) and kept; the funding proof then reads them where the node gives nothing.
     /// Anyone may hand them over: nothing is taken on the sender's word, and nothing is paid or signed by this.
     fn ln_funding_proof(&self, p: &Value) -> Value {
@@ -1030,7 +1030,7 @@ impl Signer {
         }
         let (mut good, mut refused) = (vec![], vec![]);
         for it in &items {
-            match crate::ln_funding_extra::verify(&*self.node, &str_or_empty(it.get("raw")), &str_or_empty(it.get("proof"))) {
+            match crate::ln_funding_extra::verify(&*self.node, &str_or_empty(it.get("raw")), &str_or_empty(it.get("proof")), py_int(it.get("height")).unwrap_or(-1)) {
                 Ok(v) => good.push(v),
                 Err(e) => refused.push(trunc(&e.msg, 200)),
             }
