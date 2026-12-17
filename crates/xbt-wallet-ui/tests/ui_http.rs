@@ -827,6 +827,35 @@ fn the_simple_setup_offers_a_pin_first_and_returns_to_setup_with_the_step_done()
     assert_eq!(bx.rig.call("pin_status", json!({}))["enrolled"], true);
 }
 
+/// Room to be paid: a quote the box holds is paid by a form the owner approves, signed for that invoice and its most
+/// (the fee and room for the routing fee), so the rules' largest single payment and list of shops do not hold it back.
+/// A press with no approval pays nothing and drops the quote: an approval is good once.
+#[test]
+fn the_lease_card_asks_the_owners_approval_for_its_one_payment() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |c| {
+        c.sell = true;
+        c.lease_shop = Some("npub1kqdrfmfg6mg52sy3ehu4vv7m3fjpa0830rhjdmvqrf09u3t3724q8cwr6a".into());
+    });
+    let mut br = logged_in(&bx);
+    let sell = br.get("/sell").body;
+    assert!(sell.contains("id=\"lease\"") && sell.contains("See the price") && !sell.contains("data-sign=\"lease\""), "{sell}");
+    let exp = xbt_wallet_ui::now() + 600;
+    let hash = "7e".repeat(32);
+    std::fs::write(bx.data.path().join("ui").join(xbt_wallet_ui::lease::FILE),
+        json!({"invoice": "lnbc1notreal", "payment_hash": hash, "fee_sats": 5000, "size_sats": 500000, "expires": exp, "state": "quoted"}).to_string()).unwrap();
+    let sell = br.get("/sell").body;
+    assert!(sell.contains("data-sign=\"lease\"") && sell.contains("name=\"action\" value=\"pay\"") && sell.contains(&format!("name=\"payment_hash\" value=\"{hash}\""))
+            && sell.contains("name=\"max_sats\" value=\"5100\"") && sell.contains(&format!("name=\"expiry\" value=\"{exp}\""))
+            && sell.contains("Pay 5,000 sats and open it") && sell.contains("at most 5,100 sats"), "{sell}");
+    // no approval with the press: nothing is paid, and the quote goes
+    let r = br.act("/sell", "/lease", &[("action", "pay"), ("signature", "")]);
+    assert_eq!(r.location(), "./sell#lease");
+    let said = br.flash_after(&r);
+    assert!(said.contains("Nothing was paid") && said.contains("See the price again"), "{said}");
+    assert!(!bx.data.path().join("ui").join(xbt_wallet_ui::lease::FILE).exists());
+}
+
 /// The first run in the simple view is one press: the PIN form shows the starter limits, and setting the PIN signs
 /// them with it, so the owner never opens the page of rules. Rules that pay already are left as they are.
 #[test]
