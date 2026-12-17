@@ -1026,7 +1026,7 @@ impl Signer {
         }).collect();
         let pending = self.ln_open.as_ref().and_then(|n| n.pending().ok()).map(|p| p.len());
         json!({"ok": true, "open_key": self.ln_open.is_some(), "open_key_error": self.ln_open_error, "forwards": forwards, "opening": pending,
-               "order": self.funding.order()})
+               "closing": self.ln_open.as_ref().and_then(|n| n.closing().ok()), "order": self.funding.order()})
     }
 
     /// `funding_order_set`: the owner's one approval for the first deposit ([`crate::approval::funding_order_message`]).

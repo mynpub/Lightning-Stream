@@ -42,10 +42,12 @@ pub(crate) fn pay_ceiling(fee: i64) -> i64 {
     fee.saturating_add((fee / 50).max(100))
 }
 
-/// About how much the node can be paid now: what the far side holds in its usable channels, less the
-/// 1% each side keeps back.
+/// About how much the node can be paid now: what the far side holds in its active channels, less the 1% each side
+/// keeps back. Every active channel counts, also one the wallet does not pay through (`usable` is the wallet's rule
+/// for what leaves; a seller's channel to this box, as a lease opens, is for what comes in: the first live lease
+/// went active and the card still said 2,408 sats).
 pub fn inbound_sats(ln: &Value) -> i64 {
-    ln.get("channels").and_then(Value::as_array).into_iter().flatten().filter(|c| c["usable"] == true && c["active"] != false)
+    ln.get("channels").and_then(Value::as_array).into_iter().flatten().filter(|c| c["active"] == true)
         .map(|c| (c["remote_sats"].as_i64().unwrap_or(0) - c["capacity_sats"].as_i64().unwrap_or(0) / 100).max(0)).sum()
 }
 
@@ -90,6 +92,8 @@ pub fn card_html(csrf: &str, inbound: Option<i64>, kept: Option<&Value>, pay_for
             <p class=\"actions\">{} {}</p>", sats(n("fee_sats")), form("pay", "I approved it: carry on", ""), form("forget", "Not now", " class=\"secondary\""))),
         Some("paying") => b.push_str(&format!("<p>The fee of {} sats is on its way. The seller takes it only once your room is opening.</p><p class=\"actions\">{}</p>",
             sats(n("fee_sats")), form("check", "Check now", ""))),
+        Some("paid") if inbound.unwrap_or(0) >= n("size_sats") / 10 * 9 => b.push_str(&format!("<p class=\"ok\" id=\"lease-ready\">Paid {} sats. Your room for {} sats is \
+            ready: buyers can pay you now.</p>", sats(n("fee_sats")), sats(n("size_sats")))),
         Some("paid") => b.push_str(&format!("<p class=\"ok\">Paid {} sats. Room for {} sats is opening: it is ready in about an hour, with nothing more to do.</p>",
             sats(n("fee_sats")), sats(n("size_sats")))),
         _ => b.push_str(&format!("<p>To be paid more, buy room: a node with coins opens a connection to your box for a small fee.</p><p class=\"actions\">{}</p>",
@@ -264,12 +268,12 @@ mod tests {
     }
 
     #[test]
-    fn what_can_be_received_is_the_far_side_of_the_usable_channels_less_the_reserve() {
+    fn what_can_be_received_is_the_far_side_of_the_active_channels_less_the_reserve() {
         let ln = json!({"channels": [{"usable": true, "active": true, "capacity_sats": 500_000, "remote_sats": 499_000},
                                      {"usable": false, "active": true, "capacity_sats": 500_000, "remote_sats": 400_000},
                                      {"usable": true, "active": false, "capacity_sats": 500_000, "remote_sats": 400_000},
                                      {"usable": true, "active": true, "capacity_sats": 250_000, "remote_sats": 1_000}]});
-        assert_eq!(inbound_sats(&ln), 494_000);
+        assert_eq!(inbound_sats(&ln), 494_000 + 395_000);
         assert_eq!(inbound_sats(&json!({})), 0);
     }
 
@@ -298,6 +302,15 @@ mod tests {
             assert!(!c.contains("pay-form"), "{state}: {c}");
             assert!(!c.contains("value=\"pay\"") && !c.contains("value=\"quote\""), "{state}: {c}");
         }
+        // paid, and the room is there: said so
+        let paid = json!({"state": "paid", "fee_sats": 5_000, "size_sats": 500_000});
+        assert!(card_html("", Some(494_056), Some(&paid), "").contains("id=\"lease-ready\""));
+        assert!(card_html("", Some(2_408), Some(&paid), "").contains("is opening"));
+        // a seller's channel to this box counts as room whether or not the wallet pays through it
+        let ln = json!({"channels": [{"active": true, "usable": false, "remote_sats": 499_056, "capacity_sats": 500_000},
+                                     {"active": false, "usable": false, "remote_sats": 300_000, "capacity_sats": 500_000},
+                                     {"active": true, "usable": true, "remote_sats": 7_000, "capacity_sats": 260_000}]});
+        assert_eq!(inbound_sats(&ln), 494_056 + 4_400);
         let c = card_html("", None, Some(&json!({"state": "approve", "fee_sats": 5_000, "size_sats": 500_000})), "");
         assert!(c.contains("./approvals") && c.contains("I approved it: carry on"), "{c}");
     }

@@ -913,6 +913,8 @@ impl App {
         let Ok(f) = self.call("funding_status", json!({})) else { return String::new() };
         if f["order"].is_object() && f["order"]["state"] != "done" {
             self.funding_progress_html(ctx, &f["order"], false).replace("</section>", "<p><a href=\"./add-money\">Add money →</a></p></section>")
+        } else if f["closing"]["count"].as_i64().is_some_and(|n| n > 0) {
+            closing_words(int(f["closing"].get("count")), int(f["closing"].get("sats")), int(f["closing"].get("blocks")))
         } else if f["opening"].as_i64().is_some_and(|n| n > 0) {
             "<div class=\"flash\" id=\"connection-opening\"><span class=\"pill good\">Opening</span> Your connection is opening. It is ready to pay \
              through within about an hour (a few confirmations); nothing more to do.</div>".into()
@@ -1356,7 +1358,9 @@ impl App {
         let line = if ready {
             let n = int(ln.get("usable_channels"));
             let can = crate::pay_feedback::spendable_sats(&ln).map(|c| format!(" It can send about {} now.", money(c))).unwrap_or_default();
-            format!("<span class=\"pill good\">Ready to pay</span> Your Lightning node is connected, with {n} channel{} to pay through.{can}", if n == 1 { "" } else { "s" })
+            // a seller: what it can be paid, too
+            let paid = if self.cfg.sell && ln.get("channels").is_some() { format!(" It can be paid about {}.", money(crate::lease::inbound_sats(&ln))) } else { String::new() };
+            format!("<span class=\"pill good\">Ready to pay</span> Your Lightning node is connected, with {n} channel{} to pay through.{can}{paid}", if n == 1 { "" } else { "s" })
         } else if ack {
             "<span class=\"pill warn\">One last step</span> Confirm that the app may pay with real money. <a href=\"./lightning#ack\">Start paying</a>".into()
         } else if connected {
@@ -3407,6 +3411,31 @@ fn sats_of_msat(m: u64) -> String {
 
 pub(crate) fn money(n: i64) -> String {
     format!("<span class=\"money\">{}</span>", sats(n))
+}
+
+/// What Home and Wallet say while `count` connections are closing, with `sats` of the owner's in them and `blocks`
+/// until the last of it can be spent again (0: a few confirmations).
+fn closing_words(count: i64, sats: i64, blocks: i64) -> String {
+    let when = if blocks <= 0 { "within about an hour".to_string() }
+               else if blocks < 9 { "in an hour or two".to_string() }
+               else if blocks < 144 { format!("in about {} hours", (blocks * 10 + 59) / 60) }
+               else { format!("in about {} days", (blocks + 143) / 144) };
+    format!("<div class=\"flash warn\" id=\"connection-closing\"><span class=\"pill warn\">Closed</span> {} closed. Nothing is lost: \
+        <strong class=\"money\">{} sats</strong> of yours {} coming back to your Lightning node, and can be used again {when}. Until then you can \
+        pay only through the connections you have left. <a href=\"./add-money\">Add money</a> opens a new one.</div>",
+        if count == 1 { "One of your connections has".to_string() } else { format!("{count} of your connections have") },
+        crate::html::group3(sats.max(0) as u64), if sats == 1 { "is" } else { "are" })
+}
+
+#[cfg(test)]
+mod closing_words_tests {
+    #[test]
+    fn a_closed_connection_says_what_comes_back_and_when() {
+        let c = super::closing_words(1, 251_210, 131);
+        assert!(c.contains("One of your connections has closed") && c.contains("251,210 sats") && c.contains("in about 22 hours") && c.contains("Nothing is lost"), "{c}");
+        assert!(super::closing_words(2, 5, 0).contains("2 of your connections have closed") && super::closing_words(2, 5, 0).contains("within about an hour"));
+        assert!(super::closing_words(1, 5, 2016).contains("in about 14 days"));
+    }
 }
 
 /// The least a Lightning node opens a connection with, in sats (lnd's own floor).
