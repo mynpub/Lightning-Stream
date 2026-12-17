@@ -166,6 +166,71 @@ class LeaseTests(unittest.TestCase):
         again.step()
         self.assertEqual((len(self.lnd.opened), again.status(h)["state"], self.lnd.settled), (1, "open", [h]), "no second channel")
 
+    def test_the_transactions_behind_a_funding_are_listed_breadth_first_to_what_pins_it(self):
+        F, A, C, B = "f1" * 32, "a1" * 32, "c1" * 32, "b1" * 32
+
+        class Node:
+            """funding <- a <- (coinbase c | b, pinned by itself); funding's second input is below the split."""
+            txs = {
+                F: {"vin": [{"txid": A, "prevout": {"height": 970_100, "scriptPubKey": {"type": "witness_v0_keyhash"}}, "txinwitness": ["00"]},
+                            {"txid": "0d" * 32, "prevout": {"height": 900_000}}]},
+                A: {"hex": "aa", "blockhash": "ba", "vin": [
+                    {"txid": C, "prevout": {"height": 970_000, "generated": True}},
+                    {"txid": B, "prevout": {"height": 970_050}}]},
+                C: {"hex": "cc", "blockhash": "bc", "vin": [{"coinbase": "00"}]},
+                B: {"hex": "bb", "blockhash": "bb", "vin": [
+                    {"txid": "0e" * 32, "scriptSig": {"hex": "09" + "30" * 8 + "21" + "2102"}, "prevout": {"height": 969_000, "scriptPubKey": {"type": "pubkeyhash"}}}]},
+            }
+
+            def block(self, bh):
+                return ["11" * 32, next(k for k, t in self.txs.items() if t.get("blockhash") == bh), "22" * 32]
+
+            def call(self, method, *p):
+                if method == "getrawtransaction":
+                    return self.txs[p[0]]
+                return "00" * 80 if method == "getblockheader" else {"tx": self.block(p[0])}
+
+        node = Node()
+        want = [{"raw": t["hex"], "proof": ls.merkle_proof("00" * 80, node.block(t["blockhash"]), k)} for k, t in ((A, node.txs[A]), (C, node.txs[C]), (B, node.txs[B]))]
+        items = ls.funding_proof(node, F, 961_640)
+        self.assertEqual(items, want)
+        self.assertEqual(len(ls.funding_proof(node, F, 961_640, most=2)), 2)
+        # served one at a time, for an open lease only
+        self.leases.chain = node
+        h = self.leases.quote(HOST)["payment_hash"]
+        with self.assertRaises(ls.Refused):
+            self.leases.proof(h, 0)
+        self.lnd.invoices[h] = "ACCEPTED"
+        self.leases.step()
+        row = next(r for r in self.leases.rows if r["payment_hash"] == h)
+        self.leases.proofs[row["channel_point"]] = items
+        self.assertEqual(self.leases.proof(h, 1), dict(want[1], count=3, parts=1))
+        with self.assertRaises(ls.Refused):
+            self.leases.proof(h, 3)
+        # a large transaction comes in pieces, its proof with the first
+        big = "ab" * 9_000
+        self.leases.proofs[row["channel_point"]] = [{"raw": big, "proof": "p"}]
+        got = [self.leases.proof(h, 0, k) for k in range(3)]
+        self.assertEqual(([g["parts"] for g in got], "".join(g["raw"] for g in got), ["proof" in g for g in got]), ([3, 3, 3], big, [True, False, False]))
+        with self.assertRaises(ls.Refused):
+            self.leases.proof(h, 0, 3)
+
+    def test_a_block_proof_is_the_nodes_merkle_block(self):
+        # Bitcoin block 100000 (4 transactions): the proof of its second, as bitcoind's gettxoutproof gives it
+        txids = ["8c14f0db3df150123e6f3dbbf30f8b955a8249b62ac1d1ff16284aefa3d06d87", "fff2525b8931402dd09222c50775608f75787bd2b87e56995a7bdd30f79702c4",
+                 "6359f0868171b1d194cbee1af2f16ea598ae8fad666d9b012c8ed2b79a236ec4", "e9a66845e05d5abc0ad04ec80f774a7e585c6e8db975962d069a522137b80c1d"]
+        proof = bytes.fromhex(ls.merkle_proof("00" * 80, txids, txids[1]))
+        self.assertEqual(proof[80:84], (4).to_bytes(4, "little"))
+        # three hashes (the first txid, the second, the right half's root) and the bits 1,1,0,1,0 = 0x0b
+        self.assertEqual(proof[84], 3)
+        self.assertEqual(proof[85:117], bytes.fromhex(txids[0])[::-1])
+        self.assertEqual(proof[117:149], bytes.fromhex(txids[1])[::-1])
+        right = ls.dsha(bytes.fromhex(txids[2])[::-1] + bytes.fromhex(txids[3])[::-1])
+        self.assertEqual(proof[149:181], right)
+        self.assertEqual(proof[181:], bytes([1, 0x0b]))
+        root = ls.dsha(ls.dsha(proof[85:117] + proof[117:149]) + right)
+        self.assertEqual(root[::-1].hex(), "f3e94742aca4b5ef85488dc37c06c3282295ffec960994b2c0d5ac2a25a95766")
+
     def test_over_http(self):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), ls.handler_for(self.leases))
         threading.Thread(target=srv.serve_forever, daemon=True).start()

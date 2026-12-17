@@ -1378,7 +1378,8 @@ impl Signer {
             let f = match node::block_hash(&*self.node, scid >> 40) {
                 Err(e) => Funding::Unknown(format!("our node has no block {}: {}", scid >> 40, e.msg)),
                 Ok(bh) => self.ln_funding.get(&key, &bh).unwrap_or_else(|| {
-                    let f = ln_funding::check(&*self.node, &cp, scid, cap, split);
+                    // with the transactions handed over for what a pruned node no longer has, each checked on that node
+                    let f = ln_funding::check(&crate::ln_funding_extra::WithExtra { node: &*self.node, extra: &self.ln_funding_extra }, &cp, scid, cap, split);
                     // kept on disk before it is relied on after a restart; a verdict that could not be kept holds for this call alone
                     if f.is_final() && f.block_hash() == Some(bh.as_str()) {
                         not_kept = self.ln_funding.keep(&key, &bh, &f).err().map(|e| e.msg);
