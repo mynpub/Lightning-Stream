@@ -116,7 +116,14 @@ class LeaseTests(unittest.TestCase):
     def test_only_a_host_with_its_own_channel_here_and_one_open_quote_each(self):
         self.assertEqual(self.refused("02" + "ee" * 32), "no_channel")
         self.assertEqual(self.refused("nonsense"), "node")
-        self.leases.quote(HOST)
+        first = self.leases.quote(HOST)["payment_hash"]
+        # an unpaid quote is replaced by the next one: its invoice is cancelled, so it cannot be paid after all
+        second = self.leases.quote(HOST)["payment_hash"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.lnd.invoices[first], "CANCELED")
+        self.assertEqual(self.leases.status(first)["state"], "cancelled")
+        # one whose payment is held is not: the host waits for its channel
+        self.lnd.invoices[second] = "ACCEPTED"
         self.assertEqual(self.refused(HOST), "quoted")
 
     def test_an_unpaid_quote_is_cancelled_when_it_expires(self):
@@ -178,6 +185,10 @@ class LeaseTests(unittest.TestCase):
             self.assertEqual(s, 200)
             self.assertEqual(call("/lease/status?hash=" + q["payment_hash"]), (200, {"state": "waiting"}))
             self.assertEqual(call("/lease/quote", {"node": "02" + "ee" * 32})[0], 403)
+            # asked again unpaid: a new quote in its place; with the payment held: wait
+            s, q2 = call("/lease/quote", {"node": HOST})
+            self.assertEqual((s, q2["payment_hash"] != q["payment_hash"]), (200, True))
+            self.lnd.invoices[q2["payment_hash"]] = "ACCEPTED"
             self.assertEqual(call("/lease/quote", {"node": HOST})[0], 409)
             self.assertEqual(call("/lease/status?hash=zz")[0], 400)
             self.assertEqual(call("/elsewhere")[0], 404)

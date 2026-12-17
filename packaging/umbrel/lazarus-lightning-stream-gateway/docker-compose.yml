@@ -45,7 +45,7 @@ services:
       APP_PORT: 8481
 
   init:
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-3d93675794a5@sha256:ca77e2df63536c7d9a9c50022cecd83ded52be9882b1ef403b599c8b9c6a2579
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-c971e8955d3c@sha256:20693f098edb3681bb5b5f0384a53657a7eeb4d8785447fc70e9fd12d76ad0aa
     user: "0:0"
     restart: "no"
     network_mode: none
@@ -66,7 +66,7 @@ services:
 
   gateway:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-3d93675794a5@sha256:8e20ac9e859f46771cc1baf0132f34f701edc4868dd9e360586e1febd7e50bb0
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-c971e8955d3c@sha256:fa1083c9dcb00da96764732e6bd346985ed9579b7cfbbe189333df1d4bf1d970
     # each held ticket is followed on its own connection to the node; a stop cancels nothing
     stop_grace_period: 30s
     volumes:
@@ -76,7 +76,7 @@ services:
 
   ui:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-3d93675794a5@sha256:cf3fbcc29da3ffc3544f38b53fd5e9542280afef15684510c46836dfad55d241
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-c971e8955d3c@sha256:214ed3fba63df5b8d5f362dfa643d687594fade32614125ad41e5d3e74c3bee5
     stop_grace_period: 15s
     environment:
       XBT_UI_ROLE: gateway

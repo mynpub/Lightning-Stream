@@ -45,6 +45,9 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# The invoice's description, word for word what the app gives its wallet with the invoice: the wallet refuses an invoice
+# that says anything else.
+MEMO = "Room to be paid"
 QUOTE_S = 900  # how long a quote may be paid
 MAX_OPEN_QUOTES = 20  # unpaid quotes at once: a free page must not fill the node with invoices
 NODE_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
@@ -168,8 +171,16 @@ class Leases:
             raise Refused(400, "node", "node must be a node key: 66 hex characters")
         with self.lock:
             now = self.now()
-            if any(r["node"] == node and r["state"] == "waiting" and r["expires"] > now for r in self.rows):
-                raise Refused(409, "quoted", "a quote for this node is still open: pay it, or wait for it to expire")
+            # an open quote nobody is paying is replaced: a host that lost it, or cannot pay it, is not left to wait it out
+            for r in [r for r in self.rows if r["node"] == node and r["state"] == "waiting"]:
+                try:
+                    unpaid = self.lnd.invoice_state(r["payment_hash"]) in ("OPEN", "CANCELED")
+                except RuntimeError:
+                    unpaid = False
+                if unpaid:
+                    self.cancel(r, "replaced by a new quote")
+                if r["state"] == "waiting":
+                    raise Refused(409, "quoted", "a payment for this node's quote is on its way: wait for it")
             if sum(1 for r in self.rows if r["state"] == "waiting") >= MAX_OPEN_QUOTES:
                 raise Refused(429, "busy", "too many open quotes: try again in a few minutes")
             # a host that funded a channel here first: no lease for a stranger's node
@@ -178,7 +189,7 @@ class Leases:
             self.room(node)
             preimage = os.urandom(32).hex()
             payment_hash = hashlib.sha256(bytes.fromhex(preimage)).hexdigest()
-            invoice = self.lnd.add_hold_invoice(payment_hash, self.fee, f"Inbound capacity: a {self.size} sat channel to {node[:12]}", QUOTE_S)
+            invoice = self.lnd.add_hold_invoice(payment_hash, self.fee, MEMO, QUOTE_S)
             row = {"node": node, "payment_hash": payment_hash, "preimage": preimage, "invoice": invoice, "state": "waiting", "ts": int(now),
                    "expires": int(now) + QUOTE_S}
             self.rows.append(row)

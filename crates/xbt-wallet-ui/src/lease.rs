@@ -34,6 +34,14 @@ fn sats(n: i64) -> String {
     out
 }
 
+/// The most the wallet may spend on a lease whose fee is `fee` sats: the fee and room for the routing fee the wallet
+/// allows itself (2%, at least 100 sats; its own limit is 0.5% and 10 sats unless the owner changed it). The wallet
+/// counts the invoice and its routing-fee limit against this, so the fee alone as the ceiling refuses every lease
+/// (the first live one: 5,000 + 35 against 5,000).
+pub(crate) fn pay_ceiling(fee: i64) -> i64 {
+    fee.saturating_add((fee / 50).max(100))
+}
+
 /// About how much the node can be paid now: what the far side holds in its usable channels, less the
 /// 1% each side keeps back.
 pub fn inbound_sats(ln: &Value) -> i64 {
@@ -184,7 +192,7 @@ impl App {
             })(),
             ("forget", Some(l)) if l["state"] != "paying" && l["state"] != "paid" => self.lease_keep(None).map(|_| (true, "Dropped. Nothing was paid.".into())),
             ("pay", Some(mut l)) if l["state"] == "quoted" || l["state"] == "approve" => {
-                let r = self.call("ln_pay", json!({"invoice": l["invoice"], "max_sats": l["fee_sats"], "description": "Room to be paid"}));
+                let r = self.call("ln_pay", json!({"invoice": l["invoice"], "max_sats": pay_ceiling(l["fee_sats"].as_i64().unwrap_or(0)), "description": "Room to be paid"}));
                 match r {
                     Ok(r) if r["verdict"] == "needs_human" => {
                         l["state"] = "approve".into();
@@ -237,6 +245,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wallets_ceiling_for_a_lease_leaves_room_for_the_routing_fee() {
+        assert_eq!(super::pay_ceiling(5_000), 5_100);
+        assert_eq!(super::pay_ceiling(50_000), 51_000);
+    }
 
     #[test]
     fn what_can_be_received_is_the_far_side_of_the_usable_channels_less_the_reserve() {

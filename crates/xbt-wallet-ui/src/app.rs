@@ -925,11 +925,7 @@ impl App {
     fn funding_progress_html(&self, ctx: &Ctx, order: &Value, cancel: bool) -> String {
         let mut b = String::from("<section class=\"card\" id=\"funding-progress\"><h2>Your deposit</h2>");
         if order["state"] == "forwarded" {
-            b.push_str(&format!("<p><span class=\"pill good\">Arrived</span> Your deposit is here. <strong class=\"money\">{} sats</strong> of it, after the network fee, are on their way to your Lightning node. \
-                Your connection opens by itself after one confirmation, about 10 minutes.</p>", crate::html::group3(int(order.get("sats")).max(0) as u64)));
-            if int(order.get("tries")) > 0 {
-                b.push_str("<p class=\"small\">The other node was not ready yet. The box keeps trying by itself; nothing was opened and your sats are on your node.</p>");
-            }
+            b.push_str(&forwarded_words(int(order.get("sats")), int(order.get("tries")), &txt(order.get("last_error"))));
         } else {
             b.push_str(&format!("<p><span class=\"pill warn\">Waiting for your deposit</span> Nothing has arrived yet. The box looks after every new block \
                 (about every 10 minutes) and does the rest by itself. You can close this page.</p><p class=\"small\">Approved until {}.</p>",
@@ -3411,6 +3407,46 @@ fn sats_of_msat(m: u64) -> String {
 
 pub(crate) fn money(n: i64) -> String {
     format!("<span class=\"money\">{}</span>", sats(n))
+}
+
+/// The least a Lightning node opens a connection with, in sats (lnd's own floor).
+const MIN_CHANNEL_SATS: i64 = 20_000;
+/// After this many refused tries (about ten minutes of them) the page says why, in the other node's words.
+const OPEN_TRIES_SAID: i64 = 20;
+
+/// What the deposit card says of a deposit that is on the node (`sats` of it) and waits for its connection, tried
+/// `tries` times with `last_error` the last refusal: on its way; too small to open with; or refused for a while.
+fn forwarded_words(sats: i64, tries: i64, last_error: &str) -> String {
+    let n = crate::html::group3(sats.max(0) as u64);
+    if sats < MIN_CHANNEL_SATS {
+        return format!("<p><span class=\"pill bad\">Too small</span> <strong class=\"money\">{n} sats</strong> arrived after the network fee, and a connection \
+            needs at least {}. Nothing is lost: the sats are on your Lightning node and stay yours. To go on, cancel this on Add money and send \
+            {} sats or more.</p>", crate::html::group3(MIN_CHANNEL_SATS as u64), crate::html::group3(MIN_DEPOSIT_SATS as u64));
+    }
+    let mut b = format!("<p><span class=\"pill good\">Arrived</span> Your deposit is here. <strong class=\"money\">{n} sats</strong> of it, after the network fee, are on their way to your Lightning node. \
+        Your connection opens by itself after one confirmation, about 10 minutes.</p>");
+    if tries >= OPEN_TRIES_SAID {
+        b.push_str(&format!("<p class=\"small\" id=\"open-refused\">The box has tried for a while and the other node has not taken the connection yet. It keeps trying \
+            every 10 minutes; nothing was opened and your sats are on your node.</p><details><summary>What the node said</summary><p class=\"small\">{}</p></details>",
+            esc(if last_error.is_empty() { "(nothing)" } else { last_error })));
+    } else if tries > 0 {
+        b.push_str("<p class=\"small\">The other node was not ready yet. The box keeps trying by itself; nothing was opened and your sats are on your node.</p>");
+    }
+    b
+}
+
+#[cfg(test)]
+mod forwarded_words_tests {
+    #[test]
+    fn a_deposit_too_small_for_a_connection_is_said_so_and_a_long_refusal_shows_its_reason() {
+        let small = super::forwarded_words(14_400, 3, "chan size too small");
+        assert!(small.contains("Too small") && small.contains("14,400 sats") && small.contains("at least 20,000") && small.contains("250,000 sats or more"), "{small}");
+        let fine = super::forwarded_words(259_400, 0, "");
+        assert!(fine.contains("Arrived") && !fine.contains("not ready") && !fine.contains("open-refused"), "{fine}");
+        assert!(super::forwarded_words(259_400, 2, "x").contains("was not ready yet"));
+        let long = super::forwarded_words(259_400, 20, "peer <offline>");
+        assert!(long.contains("id=\"open-refused\"") && long.contains("peer &lt;offline&gt;"), "{long}");
+    }
 }
 
 /// The button of the form that sets the first PIN ([`App::pin_first_form`]).
