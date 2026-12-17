@@ -147,6 +147,53 @@ class Chain:
             raise RuntimeError(f"node {e.code}: {method}") from None
 
 
+def dsha(b):
+    return hashlib.sha256(hashlib.sha256(b).digest()).digest()
+
+
+def varint(n):
+    return bytes([n]) if n < 0xfd else b"\xfd" + n.to_bytes(2, "little") if n <= 0xffff else b"\xfe" + n.to_bytes(4, "little")
+
+
+def merkle_proof(header_hex, txids, txid):
+    """The proof that `txid` is in the block with this header and these txids (in block order), in the format of the
+    node's `gettxoutproof` (a merkle block: the header and a partial merkle tree), built here so that the seller's
+    node login needs no more than reading blocks."""
+    n, at = len(txids), txids.index(txid)
+    leaves = [bytes.fromhex(t)[::-1] for t in txids]
+
+    def width(h):
+        return (n + (1 << h) - 1) >> h
+
+    def node(h, pos):
+        if h == 0:
+            return leaves[pos]
+        left = node(h - 1, 2 * pos)
+        right = node(h - 1, 2 * pos + 1) if 2 * pos + 1 < width(h - 1) else left
+        return dsha(left + right)
+
+    height = 0
+    while width(height) > 1:
+        height += 1
+    bits, hashes = [], []
+
+    def build(h, pos):
+        parent = (pos << h) <= at < ((pos + 1) << h)
+        bits.append(parent)
+        if h == 0 or not parent:
+            hashes.append(node(h, pos))
+        else:
+            build(h - 1, 2 * pos)
+            if 2 * pos + 1 < width(h - 1):
+                build(h - 1, 2 * pos + 1)
+
+    build(height, 0)
+    flags = bytearray((len(bits) + 7) // 8)
+    for i, b in enumerate(bits):
+        flags[i // 8] |= b << (i % 8)
+    return (bytes.fromhex(header_hex) + n.to_bytes(4, "little") + varint(len(hashes)) + b"".join(hashes) + varint(len(flags)) + bytes(flags)).hex()
+
+
 def pinned(vin):
     """An input that pins its transaction to this chain by itself: a P2PKH spend whose signature, in the scriptSig, ends 0x21."""
     script = bytes.fromhex(vin.get("scriptSig", {}).get("hex", ""))
@@ -172,7 +219,8 @@ def funding_proof(chain, txid, split_height, most=PROOF_MOST):
                 continue
             seen.add(prev)
             p = chain.call("getrawtransaction", prev, 1)
-            out.append({"raw": p["hex"], "proof": chain.call("gettxoutproof", [prev], p["blockhash"])})
+            block = p["blockhash"]
+            out.append({"raw": p["hex"], "proof": merkle_proof(chain.call("getblockheader", block, False), chain.call("getblock", block, 1)["tx"], prev)})
             if not coin.get("generated"):
                 queue.append(prev)
             if len(out) >= most:
