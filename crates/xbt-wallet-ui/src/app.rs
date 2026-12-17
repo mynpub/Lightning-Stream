@@ -1636,8 +1636,8 @@ impl App {
             Err(e) => return self.page("Approvals", ctx, Self::error_box(&e)),
         };
         let human = self.human_pub();
-        let mut b = String::from("<p class=\"lead\">Payments at or above the amount you set wait here for you. Approving signs \
-            <em>exactly</em> what is shown, with the approval key in this browser.</p>");
+        let mut b = format!("<p class=\"lead\">Payments at or above the amount you set wait here for you. Approving signs \
+            <em>exactly</em> what is shown, with {}.</p>", if self.pin_approves() { "your PIN" } else { "the approval key in this browser" });
         let rows = q["approvals"].as_array().cloned().unwrap_or_default();
         if rows.is_empty() {
             b.push_str("<p class=\"empty\">Nothing waits for you.</p>");
