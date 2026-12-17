@@ -47,7 +47,7 @@ x-lightning-cert: &lightning-cert
 
 services:
   init:
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-2f6f9eb55bf9@sha256:75d61b67859834ae2f7954177adec8ca4651c6e6925f93d072eaf0b7ebb36875
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-d1dbee2dd6d6@sha256:86fa70604dc359a565007d311a33920a52f81caae986eecf8fee2c73b4b53a93
     user: "0:0"
     restart: "no"
     network_mode: none
@@ -72,7 +72,7 @@ services:
 
   witness:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-2f6f9eb55bf9@sha256:34e83bc14016c3e7218d680fbfca7a63c50702e6a0ae791f36bfaaa3bfbebed5
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-d1dbee2dd6d6@sha256:fe44606ad5e7e574bb72777718aed4f3b6914a204c830595e29b0c67de207a68
     network_mode: none
     stop_grace_period: 30s
     volumes:
@@ -81,7 +81,7 @@ services:
 
   signer:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-2f6f9eb55bf9@sha256:5041f4c54ebb27d39892060bfab41c75abeb5e6ed20bccbc74fecb8e6dd9b8fe
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-d1dbee2dd6d6@sha256:8d05da9b1102e9c6f6fbe7f7411ff4dad8b5f724379c061e5cf097fdc84f6a11
     entrypoint: ["/usr/bin/xbt-supervise", "--watch", "/data/run/ln/rail.macaroon", "--watch", "/data/lightning/tls.cert", "--", "/usr/bin/xbt-signer"]
     stop_grace_period: 1m
     environment:
@@ -113,7 +113,7 @@ services:
   # agents on this machine: http://127.0.0.1:${LS_MCP_PORT}/mcp, behind the bearer token on the Agents page
   mcp:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-2f6f9eb55bf9@sha256:134a8dc920d6739531316b0f8f88a7016a00c3930960921e905f269900cdd44c
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-d1dbee2dd6d6@sha256:6a2f9c7b6b544cb25ddb78f3ed5de35ff6561cb1104d371f178fdb80a53e443e
     stop_grace_period: 30s
     environment:
       XBT_MCP_HTTP: 127.0.0.1:${LS_MCP_PORT:-33511}
@@ -129,7 +129,7 @@ services:
 
   ui:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-2f6f9eb55bf9@sha256:671ea3d19f6a30601339e7b4b17274053eaeaca5d657849327aa9b0dbce0cb99
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-d1dbee2dd6d6@sha256:e051f574709ba9dad7f4ba219eaefddfa59664a4389729109c2f31124b8cff08
     stop_grace_period: 15s
     environment:
       # loopback only: from another machine, use an ssh tunnel (docs/LINUX.md)
@@ -206,7 +206,7 @@ services:
   # macaroon on standard input, and exits. It is not started by `up` (profile "setup").
   node-keys:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-2f6f9eb55bf9@sha256:671ea3d19f6a30601339e7b4b17274053eaeaca5d657849327aa9b0dbce0cb99
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-d1dbee2dd6d6@sha256:e051f574709ba9dad7f4ba219eaefddfa59664a4389729109c2f31124b8cff08
     profiles: ["setup"]
     command: ["node-keys"]
     restart: "no"
@@ -225,7 +225,7 @@ services:
 
   connector:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-2f6f9eb55bf9@sha256:d611ae3eba3e8a7d97e580b1e05af2bde8cc56851ba319ff959e74eafc203c4f
+    image: git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-d1dbee2dd6d6@sha256:e543c7c6d816f7164d56dcde39f4f523afe716bb53e305d1aad05276b442cc00
     stop_grace_period: 15s
     depends_on:
       init:
@@ -254,7 +254,7 @@ services:
   # idle until the owner saves a shop on the Sell page, which writes run/gateway/config.json
   gateway:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-2f6f9eb55bf9@sha256:8a0f5ed2d08103f4b717bd80ad830df43103d0c1aabb4c61fe5a0103871a16e7
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-d1dbee2dd6d6@sha256:ab2b5e83fa4fc772ea47997780833027cbd77292c3dcda234ba1a7a76d287f43
     stop_grace_period: 30s
     # probed at the port the Sell page gives the gateway (LS_GW_PORT), not the image's default 8402: a gateway on
     # another port was shown unhealthy forever
@@ -273,7 +273,7 @@ services:
   # The hashmaker: rents this machine's miners out (Sell → Hashrate). Only with LS_HASHMAKER=1.
   hashmaker:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-2f6f9eb55bf9@sha256:84ab45be2840cb125408c9310314a7fa404c275d1100b849b11eee5d258be854
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-d1dbee2dd6d6@sha256:aae733b888f19c17b87e036173ee18ee9dbb47d211d6003008fb2caef3ec33d1
     profiles: ["hashmaker"]
     stop_grace_period: 15s
     command: ["hasher", "--key", "/data/hashrate/link.key", "--nostr-key", "/data/hashrate/nostr.key",
@@ -298,7 +298,7 @@ services:
   # run/datum/config.json; a found block is also saved under LS_DATA_DIR/datum/submitblocks.
   datum:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-2f6f9eb55bf9@sha256:e078d657d9a52f8d65eaec5673737cb9543861ef771e3eb065114149a48789e0
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-d1dbee2dd6d6@sha256:3bb527023ae16c764421a81eed26d87eef1a704731aa9d2380c13b6cefd47639
     stop_grace_period: 30s
     entrypoint: ["/usr/bin/xbt-supervise", "--wait", "/data/run/datum/config.json", "--watch", "/data/run/datum/rpc.cookie", "--",
                  "/usr/bin/xbt-datum-gateway", "-c", "/data/run/datum/config.json"]
@@ -323,7 +323,7 @@ services:
   # so the hashtaker keeps it rather than moving to the Stream Gateway.
   hashtaker:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-2f6f9eb55bf9@sha256:84ab45be2840cb125408c9310314a7fa404c275d1100b849b11eee5d258be854
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-d1dbee2dd6d6@sha256:aae733b888f19c17b87e036173ee18ee9dbb47d211d6003008fb2caef3ec33d1
     stop_grace_period: 15s
     depends_on:
       init:
@@ -349,7 +349,7 @@ services:
   # Settings → Stream relays and its checks pass.
   stream-relay:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-stream-relay:0.1.0-2f6f9eb55bf9@sha256:ea9dadf70ac6096979f657b663b6e9276f9029850a4aeedfbc6891b46a187f4c
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-stream-relay:0.1.0-d1dbee2dd6d6@sha256:da40167c2bb10a9332c0d07a76f8ada68f1549d83c4b7f5be7fe066d4e576b66
     profiles: ["relay"]
     network_mode: bridge
     ports:
@@ -374,7 +374,7 @@ services:
   # (LS_VPN_REGION, two letters).
   vpn:
     <<: *service
-    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-2f6f9eb55bf9@sha256:73b26b66e6ae69cd2a31e79037e7e05a82690b2cf473ac2ff257ba281220e97d
+    image: git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-d1dbee2dd6d6@sha256:ad4c4a95fac7d0287cbb0d11e19c464017dab4a49aa72e926f018a37d59323b3
     profiles: ["vpn"]
     network_mode: bridge
     ports:
