@@ -70,7 +70,8 @@ pub fn quote_of(v: &Value, now: i64) -> Result<Value, String> {
 }
 
 /// The card on the Sell page, for the lease `kept` (none: nothing asked yet).
-pub fn card_html(csrf: &str, inbound: Option<i64>, kept: Option<&Value>) -> String {
+/// `pay_form`: the form the owner approves the fee with, for a lease that is `quoted`.
+pub fn card_html(csrf: &str, inbound: Option<i64>, kept: Option<&Value>, pay_form: &str) -> String {
     let form = |action: &str, button: &str, class: &str| format!("<form method=\"post\" action=\"./lease\" class=\"inline\">{csrf}\
         <input type=\"hidden\" name=\"action\" value=\"{action}\"><button{class}>{}</button></form>", esc(button));
     let mut b = String::from("<section class=\"card\" id=\"lease\"><h2>Room to be paid</h2>");
@@ -82,9 +83,9 @@ pub fn card_html(csrf: &str, inbound: Option<i64>, kept: Option<&Value>) -> Stri
     let n = |k: &str| kept.and_then(|l| l[k].as_i64()).unwrap_or(0);
     match kept.and_then(|l| l["state"].as_str()) {
         Some("quoted") => b.push_str(&format!("<p><strong>{} sats of room for a fee of {} sats.</strong> The seller opens a connection of that size to your box. \
-            You pay only if it opens: if it does not, the fee comes back by itself.</p><p class=\"actions\">{} {}</p>",
-            sats(n("size_sats")), sats(n("fee_sats")), form("pay", &format!("Pay {} sats and open it", sats(n("fee_sats"))), ""),
-            form("forget", "Not now", " class=\"secondary\""))),
+            You pay only if it opens: if it does not, the fee comes back by itself. Your approval is for this one payment, of at most {} sats \
+            with the network's own fee.</p>{pay_form}<p class=\"actions\">{}</p>",
+            sats(n("size_sats")), sats(n("fee_sats")), sats(pay_ceiling(n("fee_sats"))), form("forget", "Not now", " class=\"secondary\""))),
         Some("approve") => b.push_str(&format!("<p>The fee of {} sats is waiting for your approval. <a href=\"./approvals\">Approve it</a>, then carry on here.</p>\
             <p class=\"actions\">{} {}</p>", sats(n("fee_sats")), form("pay", "I approved it: carry on", ""), form("forget", "Not now", " class=\"secondary\""))),
         Some("paying") => b.push_str(&format!("<p>The fee of {} sats is on its way. The seller takes it only once your room is opening.</p><p class=\"actions\">{}</p>",
@@ -173,7 +174,15 @@ impl App {
         }
         let ln = self.call("ln_status", json!({})).unwrap_or(Value::Null);
         let inbound = ln.get("channels").and_then(Value::as_array).filter(|c| !c.is_empty()).map(|_| inbound_sats(&ln));
-        card_html(&App::csrf_input(ctx), inbound, self.lease_kept().as_ref())
+        let kept = self.lease_kept();
+        // the owner's approval of the fee: for this invoice and its most, good until the seller's offer runs out
+        let pay_form = kept.as_ref().filter(|l| l["state"] == "quoted").map(|l| {
+            let (hash, max, exp) = (l["payment_hash"].as_str().unwrap_or("").to_string(), pay_ceiling(l["fee_sats"].as_i64().unwrap_or(0)), l["expires"].as_i64().unwrap_or(0));
+            self.signed_form(ctx, "./lease", "lease", &self.human_pub(),
+                &[("action", "pay".to_string()), ("payment_hash", hash.clone()), ("max_sats", max.to_string()), ("expiry", exp.to_string())], "",
+                &format!("Pay {} sats and open it", sats(l["fee_sats"].as_i64().unwrap_or(0))), crate::app::Ext::Bytes(crate::msg::lease(&hash, max, exp)))
+        }).unwrap_or_default();
+        card_html(&App::csrf_input(ctx), inbound, kept.as_ref(), &pay_form)
     }
 
     /// `POST /lease`: ask the price, pay the fee, look at a payment on its way, or drop the offer.
@@ -192,7 +201,8 @@ impl App {
             })(),
             ("forget", Some(l)) if l["state"] != "paying" && l["state"] != "paid" => self.lease_keep(None).map(|_| (true, "Dropped. Nothing was paid.".into())),
             ("pay", Some(mut l)) if l["state"] == "quoted" || l["state"] == "approve" => {
-                let r = self.call("ln_pay", json!({"invoice": l["invoice"], "max_sats": pay_ceiling(l["fee_sats"].as_i64().unwrap_or(0)), "description": "Room to be paid"}));
+                let r = self.call("ln_pay", json!({"invoice": l["invoice"], "max_sats": pay_ceiling(l["fee_sats"].as_i64().unwrap_or(0)), "description": "Room to be paid",
+                    "lease": {"expiry": l["expires"], "signature": f.get("signature").cloned().unwrap_or_default()}}));
                 match r {
                     Ok(r) if r["verdict"] == "needs_human" => {
                         l["state"] = "approve".into();
@@ -207,7 +217,8 @@ impl App {
                                 let why: String = s["reason"].as_str().unwrap_or("it gave no reason").chars().filter(|c| !c.is_control()).take(240).collect();
                                 self.lease_keep(None).and(Err(format!("Nothing was paid. The seller did not open the connection: {why}")))
                             }
-                            _ => Err(format!("Nothing was paid: {}", reason_of(&r))),
+                            // an approval is good once: the quote goes with it, and the next one is approved afresh
+                            _ => self.lease_keep(None).and(Err(format!("Nothing was paid: {}. See the price again to try once more.", reason_of(&r)))),
                         }
                     }
                     // no answer in time: the payment may still be held by the seller while it opens the channel
@@ -276,17 +287,18 @@ mod tests {
 
     #[test]
     fn the_card_says_the_price_before_it_asks_for_it_and_never_offers_to_pay_twice() {
-        let none = card_html("", Some(12_000), None);
+        let none = card_html("", Some(12_000), None, "");
         assert!(none.contains("about <strong>12,000 sats</strong>") && none.contains("See the price") && !none.contains("value=\"pay\""), "{none}");
         let quoted = json!({"state": "quoted", "fee_sats": 5_000, "size_sats": 500_000});
-        let c = card_html("", None, Some(&quoted));
-        assert!(c.contains("500,000 sats of room for a fee of 5,000 sats") && c.contains("Pay 5,000 sats and open it") && c.contains("You pay only if it opens"), "{c}");
+        let c = card_html("", None, Some(&quoted), "<form id=\"pay-form\"></form>");
+        assert!(c.contains("500,000 sats of room for a fee of 5,000 sats") && c.contains("id=\"pay-form\"") && c.contains("at most 5,100 sats") && c.contains("You pay only if it opens"), "{c}");
         for state in ["paying", "paid"] {
             let l = json!({"state": state, "fee_sats": 5_000, "size_sats": 500_000});
-            let c = card_html("", None, Some(&l));
+            let c = card_html("", None, Some(&l), "<form id=\"pay-form\"></form>");
+            assert!(!c.contains("pay-form"), "{state}: {c}");
             assert!(!c.contains("value=\"pay\"") && !c.contains("value=\"quote\""), "{state}: {c}");
         }
-        let c = card_html("", None, Some(&json!({"state": "approve", "fee_sats": 5_000, "size_sats": 500_000})));
+        let c = card_html("", None, Some(&json!({"state": "approve", "fee_sats": 5_000, "size_sats": 500_000})), "");
         assert!(c.contains("./approvals") && c.contains("I approved it: carry on"), "{c}");
     }
 }
