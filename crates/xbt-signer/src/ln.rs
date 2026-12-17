@@ -1552,7 +1552,9 @@ impl Signer {
         };
         let pay = Payment::new(&dest, total, &format!("ln {hash}"));
         let grant = self.find_ln_grant(&dest, total, &hash);
-        let d = match self.engine.evaluate(&pay, grant.is_some()) {
+        // the node of a shop the owner allows is allowed with it (a shop's own invoice, as for room to be paid)
+        let listed = Self::node_of_a_listed_shop(&self.config(), &inv.payee_hex());
+        let d = match if listed { self.engine.evaluate_listed_node(&pay, grant.is_some()) } else { self.engine.evaluate(&pay, grant.is_some()) } {
             Ok(d) => d,
             Err(e) => return deny("ln", e.msg),
         };

@@ -700,6 +700,19 @@ fn over_budget_is_denied_before_any_htlc() {
     let (inv, _) = rig3.invoice(200, 4, XBT);
     assert_eq!(rig3.pay(&inv, 1000)["rule"], "allowlist");
     assert_eq!(rig2.ln.sent() + rig3.ln.sent(), 0);
+    // a shop on the list that the owner tied to this node: its node's own invoice is that shop's, and is paid;
+    // the same shop tied to another node is not, and the other rules hold (here the human threshold)
+    let rig4 = LnRig::new(json!({"allowlist": [PROVIDER], "counterparties": {PROVIDER: {"ln_node": payee()}}}));
+    let (inv, _) = rig4.invoice(200, 6, XBT);
+    let r = rig4.pay(&inv, 1000);
+    assert_eq!(r["verdict"], "allow", "{r}");
+    assert_eq!(rig4.ln.sent(), 1);
+    let (inv, _) = rig4.invoice(5000, 7, XBT);
+    let r = rig4.pay(&inv, 6000);
+    assert_eq!((&r["verdict"], &r["rule"]), (&json!("needs_human"), &json!("human_threshold")), "{r}");
+    let rig5 = LnRig::new(json!({"allowlist": [PROVIDER], "counterparties": {PROVIDER: {"ln_node": format!("02{}", "ab".repeat(32))}}}));
+    let (inv, _) = rig5.invoice(200, 8, XBT);
+    assert_eq!(rig5.pay(&inv, 1000)["rule"], "allowlist");
     // the caller's own cap: amount + fee limit
     let (inv, _) = rig.invoice(100, 5, XBT);
     let r = rig.pay(&inv, 101);

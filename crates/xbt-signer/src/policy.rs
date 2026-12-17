@@ -792,7 +792,20 @@ impl PolicyEngine {
         limit_in(&self.config(), rule)
     }
 
+    /// [`Self::evaluate`] for an invoice of a node the owner tied to a shop on the allowlist (`counterparties.*.ln_node`,
+    /// which the caller has checked): the allowlist is passed by that, and every other rule holds, the human threshold
+    /// and its approval among them.
+    pub fn evaluate_listed_node(&self, payment: &Payment, human: bool) -> Result<Decision> {
+        self.decide_with(payment, payment.amount_sats, human, false, false, false, true)
+    }
+
     fn decide(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool) -> Result<Decision> {
+        self.decide_with(payment, booked_sats, human, admitted, rental, dry, false)
+    }
+
+    /// `listed`: the destination is on the owner's list by another name (see [`Self::evaluate_listed_node`]).
+    #[allow(clippy::too_many_arguments)]
+    fn decide_with(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool, listed: bool) -> Result<Decision> {
         let now = self.now();
         let p = payment.normalized(now);
         let cfg = &self.config();
@@ -828,7 +841,7 @@ impl PolicyEngine {
         if p.dest.is_empty() {
             return Ok(decide(Deny, "dest", "destination address required".into(), None, None));
         }
-        if !admitted && !allowlist.contains(&p.dest) {
+        if !admitted && !listed && !allowlist.contains(&p.dest) {
             return Ok(decide(Deny, "allowlist", format!("destination not on allowlist: {}", p.dest), None, None));
         }
         if rental {
