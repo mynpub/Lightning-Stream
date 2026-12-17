@@ -737,13 +737,6 @@ impl Signer {
             && cfg.counterparties.get(&o).and_then(|c| c.get("ln_node")).and_then(Value::as_str).is_some_and(|n| n.trim().eq_ignore_ascii_case(payee))
     }
 
-    /// Whether `payee` is the node the owner tied to some shop on the allowlist: an invoice of that node is that shop's.
-    pub(crate) fn node_of_a_listed_shop(cfg: &PolicyConfig, payee: &str) -> bool {
-        let allow = cfg.normalized_allowlist();
-        cfg.counterparties.iter().any(|(o, c)| allow.contains(&normalize_dest(o))
-            && c.get("ln_node").and_then(Value::as_str).is_some_and(|n| n.trim().eq_ignore_ascii_case(payee)))
-    }
-
     /// The owner's caps for one seller under a task: `(tickets locked, sats locked, sats paid, the window of the last)`.
     fn ticket_seller_caps(cfg: &PolicyConfig, tp: &TicketPolicy, task: &TaskPolicy, listed: bool) -> (i64, i64, i64, f64) {
         if listed && task.rental.is_some() {

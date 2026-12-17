@@ -792,20 +792,20 @@ impl PolicyEngine {
         limit_in(&self.config(), rule)
     }
 
-    /// [`Self::evaluate`] for an invoice of a node the owner tied to a shop on the allowlist (`counterparties.*.ln_node`,
-    /// which the caller has checked): the allowlist is passed by that, and every other rule holds, the human threshold
-    /// and its approval among them.
-    pub fn evaluate_listed_node(&self, payment: &Payment, human: bool) -> Result<Decision> {
-        self.decide_with(payment, payment.amount_sats, human, false, false, false, true)
+    /// [`Self::evaluate`] for a payment the owner signed for by itself (the caller has checked the signature, which
+    /// names this payment and its most): the list of who may be paid and the largest single payment, with the human
+    /// threshold, are passed by that signature. The day's, the week's and the seller's sums hold, and the velocity.
+    pub fn evaluate_owner_signed(&self, payment: &Payment) -> Result<Decision> {
+        self.decide_with(payment, payment.amount_sats, true, false, false, false, true)
     }
 
     fn decide(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool) -> Result<Decision> {
         self.decide_with(payment, booked_sats, human, admitted, rental, dry, false)
     }
 
-    /// `listed`: the destination is on the owner's list by another name (see [`Self::evaluate_listed_node`]).
+    /// `signed`: the owner signed for this very payment (see [`Self::evaluate_owner_signed`]).
     #[allow(clippy::too_many_arguments)]
-    fn decide_with(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool, listed: bool) -> Result<Decision> {
+    fn decide_with(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool, signed: bool) -> Result<Decision> {
         let now = self.now();
         let p = payment.normalized(now);
         let cfg = &self.config();
@@ -841,7 +841,7 @@ impl PolicyEngine {
         if p.dest.is_empty() {
             return Ok(decide(Deny, "dest", "destination address required".into(), None, None));
         }
-        if !admitted && !listed && !allowlist.contains(&p.dest) {
+        if !admitted && !signed && !allowlist.contains(&p.dest) {
             return Ok(decide(Deny, "allowlist", format!("destination not on allowlist: {}", p.dest), None, None));
         }
         if rental {
@@ -862,7 +862,7 @@ impl PolicyEngine {
         // per-seller cap, max_sats and the wallet's day, week and counterparty sums below. Counting
         // its refills here would let a buyer have one ticket a seller per window. Ticket payments
         // still count in the window of every other payment to that seller.
-        if !admitted {
+        if !admitted && !signed {
             let split_sum = Self::spent(&ledger, cfg.split_window_s as f64, now, Some(&p.dest))?.saturating_add(booked_sats);
             // the split rule holds the window's sum to one of two settings: the one it was held to is its limit
             if split_sum > cfg.max_per_tx_sats {

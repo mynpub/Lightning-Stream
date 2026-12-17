@@ -188,7 +188,9 @@
     // one approval for the first deposit: when it arrives, it is moved to the owner's node and the connection opened
     order: function (f) {
       return joinLines(["xbt-agentwallet-funding-order-v1", f.deposit_address, f.to, String(f.peer).trim().toLowerCase(), String(f.host).trim(), String(f.expiry)]);
-    }
+    },
+    // room to be paid: one invoice of the seller that opens a connection to this box, and the most it may cost
+    lease: function (f) { return joinLines(["xbt-agentwallet-lease-v1", f.payment_hash, String(f.max_sats), String(f.expiry)]); }
   };
 
   // ---- the key in this browser: the seed XORed with a PBKDF2 pad of the passphrase, and a MAC ------

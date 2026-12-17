@@ -68,7 +68,7 @@ pub struct App {
 }
 
 /// What a human who signs on another device needs.
-enum Ext {
+pub(crate) enum Ext {
     /// The exact bytes.
     Bytes(Vec<u8>),
     /// The fields are typed on this page: the message's lines, described.
@@ -1107,7 +1107,7 @@ impl App {
 
     /// A form the human signs: `kind` picks the message in ui.js (built there from these fields).
     #[allow(clippy::too_many_arguments)]
-    fn signed_form(&self, ctx: &Ctx, action: &str, kind: &str, human: &str, hidden: &[(&str, String)], visible: &str, button: &str,
+    pub(crate) fn signed_form(&self, ctx: &Ctx, action: &str, kind: &str, human: &str, hidden: &[(&str, String)], visible: &str, button: &str,
                    message: Ext) -> String {
         let mut h = String::new();
         for (k, v) in hidden {
@@ -1125,7 +1125,7 @@ impl App {
                 esc(human), Self::csrf_input(ctx), esc(button), message.html())
     }
 
-    fn human_pub(&self) -> String {
+    pub(crate) fn human_pub(&self) -> String {
         self.call("keystore_status", json!({})).ok().and_then(|v| v.get("human_pubkey").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
     }
 

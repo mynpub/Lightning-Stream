@@ -18,6 +18,10 @@ pub fn deposit_forward(deposit_address: &str, to: &str, expiry: i64) -> Vec<u8> 
     join(&["xbt-agentwallet-deposit-forward-v1", deposit_address, to, &expiry.to_string()])
 }
 
+pub fn lease(payment_hash: &str, max_sats: i64, expiry: i64) -> Vec<u8> {
+    join(&["xbt-agentwallet-lease-v1", payment_hash, &max_sats.to_string(), &expiry.to_string()])
+}
+
 pub fn funding_order(deposit_address: &str, to: &str, peer: &str, host: &str, expiry: i64) -> Vec<u8> {
     join(&["xbt-agentwallet-funding-order-v1", deposit_address, to, peer, host, &expiry.to_string()])
 }
