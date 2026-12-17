@@ -1,15 +1,15 @@
 # The published images the packages pin, written by scripts/oci_publish.sh. One line per image:
 #   <image> <registry>/<image>:<version>-<commit>@<index digest>
-# Built from commit 3d93675794a5 for linux/amd64, linux/arm64 and linux/arm/v7. packaging/pin_images.py writes
+# Built from commit c971e8955d3c for linux/amd64, linux/arm64 and linux/arm/v7. packaging/pin_images.py writes
 # them into the Umbrel compose files and the StartOS specs; packaging/umbrel/lint.py checks they agree.
-xbt-init git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-3d93675794a5@sha256:ca77e2df63536c7d9a9c50022cecd83ded52be9882b1ef403b599c8b9c6a2579
-xbt-signer git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-3d93675794a5@sha256:b6aa0be9b0ad77e10f91c0e668a72f1461a884841eca61cce5d4be93db67c62e
-xbt-anchor-witness git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-3d93675794a5@sha256:1dbea1e45434783cc0d9d5aadd9d32e03d14382f55b19e98981a3981f912a2a3
-xbt-wallet-mcp git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-3d93675794a5@sha256:896b03823773f17e02569d39ee1d6d78801daabbdd1269944c110e3f6fb59d52
-xbt-wallet-ui git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-3d93675794a5@sha256:cf3fbcc29da3ffc3544f38b53fd5e9542280afef15684510c46836dfad55d241
-xbt-gateway git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-3d93675794a5@sha256:8e20ac9e859f46771cc1baf0132f34f701edc4868dd9e360586e1febd7e50bb0
-lightning-stream git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-3d93675794a5@sha256:1ecbb60b214dd4b8960195cbc911cb44cb9288819b40a23fb6797b108ad89107
-xbt-hashlink git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-3d93675794a5@sha256:21f101f4ce9f1d962622c8ae4e2727a0f69c2aa163200205bbb28204de19649a
-xbt-stream-relay git.lazarus-xbt.xyz/awokenlazarus/xbt-stream-relay:0.1.0-3d93675794a5@sha256:6a922010505b378deb361f0486eac353e5ec2ef76a037e8503e7fadecedc963f
-xbt-vpn git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-3d93675794a5@sha256:c3aa58d036d5f1ad8848f091df667604a285146cf1b2623708944cd151c736f8
-xbt-datum-gateway git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-3d93675794a5@sha256:1968f63f525028455ec65d202bf8fb6d49aec01e05df0fc44b132e9d147863e9
+xbt-init git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-c971e8955d3c@sha256:20693f098edb3681bb5b5f0384a53657a7eeb4d8785447fc70e9fd12d76ad0aa
+xbt-signer git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-c971e8955d3c@sha256:f1df52ce0a165e761e196895b32a534b10eed5d0e5837af497dc6ff63875e902
+xbt-anchor-witness git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-c971e8955d3c@sha256:556d7c3ed20d26d98db19351847b8e2a2f5129990cd08fad07a46c66a491e41f
+xbt-wallet-mcp git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-c971e8955d3c@sha256:c3590cb9e96a6165034a769c44253d4ebe15fef15d7b89981c4bb177e491b947
+xbt-wallet-ui git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-c971e8955d3c@sha256:214ed3fba63df5b8d5f362dfa643d687594fade32614125ad41e5d3e74c3bee5
+xbt-gateway git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-c971e8955d3c@sha256:fa1083c9dcb00da96764732e6bd346985ed9579b7cfbbe189333df1d4bf1d970
+lightning-stream git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-c971e8955d3c@sha256:01ba3b8dc7dedf572cd83eefc9acf34f0156d01f8beeae2711473952941d10f0
+xbt-hashlink git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-c971e8955d3c@sha256:7b53e146c4bb5a60d71990dc9d394a02497e6681d225f7b445b98cb32b0abc73
+xbt-stream-relay git.lazarus-xbt.xyz/awokenlazarus/xbt-stream-relay:0.1.0-c971e8955d3c@sha256:931ea7e6822a1dff73f94d444a59479650fa487e94d7f012c2c9eda76b004c4b
+xbt-vpn git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-c971e8955d3c@sha256:5b18025f90ea3e1e28631d16d6201cd4c41a0f281cf992b031f3d8779c98a502
+xbt-datum-gateway git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-c971e8955d3c@sha256:ea23cb8c8069ec23501bce71ea8f371e08c305d631b5f72bc47cc7026dc26695
