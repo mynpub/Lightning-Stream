@@ -18,8 +18,12 @@ use crate::server::Resp;
 pub const FILE: &str = "lease.json";
 /// No fee above this is ever shown as an offer: a seller's mistake, or not a lease shop.
 const MAX_FEE_SATS: i64 = 100_000;
-/// A paid lease is shown as opening for this long at most.
+/// The most transactions of a funding's proof asked of a seller (the wallet looks up at most 256).
+const PROOF_MOST: usize = 250;
+/// A paid lease is shown as opening for this long at most; one whose funding proof is still to be fetched is kept
+/// (and asked for) up to [`PROOF_WAIT_S`].
 const SHOWN_PAID_S: i64 = 2 * 86_400;
+const PROOF_WAIT_S: i64 = 14 * 86_400;
 
 /// A count of sats with its thousands apart: `5,000`.
 fn sats(n: i64) -> String {
@@ -92,8 +96,7 @@ pub fn card_html(csrf: &str, inbound: Option<i64>, kept: Option<&Value>, pay_for
             <p class=\"actions\">{} {}</p>", sats(n("fee_sats")), form("pay", "I approved it: carry on", ""), form("forget", "Not now", " class=\"secondary\""))),
         Some("paying") => b.push_str(&format!("<p>The fee of {} sats is on its way. The seller takes it only once your room is opening.</p><p class=\"actions\">{}</p>",
             sats(n("fee_sats")), form("check", "Check now", ""))),
-        Some("paid") if inbound.unwrap_or(0) >= n("size_sats") / 10 * 9 => b.push_str(&format!("<p class=\"ok\" id=\"lease-ready\">Paid {} sats. Your room for {} sats is \
-            ready: buyers can pay you now.</p>", sats(n("fee_sats")), sats(n("size_sats")))),
+        Some("paid") if inbound.unwrap_or(0) >= n("size_sats") / 10 * 9 => b.push_str(&format!("<p class=\"ok\" id=\"lease-ready\">Your room for {} sats is ready: buyers can pay you now.</p>", sats(n("size_sats")))),
         Some("paid") => b.push_str(&format!("<p class=\"ok\">Paid {} sats. Room for {} sats is opening: it is ready in about an hour, with nothing more to do.</p>",
             sats(n("fee_sats")), sats(n("size_sats")))),
         _ => b.push_str(&format!("<p>To be paid more, buy room: a node with coins opens a connection to your box for a small fee.</p><p class=\"actions\">{}</p>",
@@ -110,7 +113,7 @@ impl App {
         let gone = match v["state"].as_str()? {
             // an offer not taken ends with its payment request
             "quoted" | "approve" => v["expires"].as_i64().unwrap_or(0) <= now,
-            "paid" => v["paid_ts"].as_i64().unwrap_or(0) + SHOWN_PAID_S <= now,
+            "paid" => v["paid_ts"].as_i64().unwrap_or(0) + if v["proof"].is_null() { PROOF_WAIT_S } else { SHOWN_PAID_S } <= now,
             "paying" => false,
             _ => true,
         };
@@ -245,6 +248,44 @@ impl App {
             Err(e) => self.flash(ctx, false, e),
         }
         back
+    }
+
+    /// A paid lease's funding proof, fetched from the seller and handed to the wallet, once: the transactions behind
+    /// the new connection's funding, which a box that prunes old blocks cannot read from its own node. The wallet
+    /// checks each on that node before it keeps it, so nothing here rests on the seller's word. Without them the
+    /// wallet can be paid through leased room and cannot pay through it (the first live lease). Called now and then
+    /// while the app runs; a seller that cannot be reached is asked again next time.
+    pub fn lease_proof_step(&self) {
+        let Some(l) = self.lease_kept().filter(|l| l["state"] == "paid" && l["proof"].is_null()) else { return };
+        let Some(hash) = l["payment_hash"].as_str().map(str::to_string) else { return };
+        let (mut items, mut i, mut count) = (vec![], 0usize, 1usize);
+        while i < count.min(PROOF_MOST) {
+            match self.lease_ask("GET", &format!("/lease/proof?hash={hash}&i={i}"), None) {
+                Ok(v) => {
+                    count = v["count"].as_u64().unwrap_or(0) as usize;
+                    if v["raw"].is_string() && v["proof"].is_string() {
+                        items.push(json!({"raw": v["raw"], "proof": v["proof"]}));
+                    }
+                }
+                // a seller that hands none over is not asked again
+                Err(e) if e.contains("hands over no funding proofs") => return self.lease_proof_mark(&hash, "none"),
+                Err(_) => return,
+            }
+            i += 1;
+        }
+        if !items.is_empty() && !self.call("ln_funding_proof", json!({"items": items})).is_ok_and(|r| ok_of(&r)) {
+            return;
+        }
+        self.lease_proof_mark(&hash, "done");
+    }
+
+    /// Write down that the proof of the lease paid with `hash` is dealt with (the record as it is now: the owner may
+    /// have acted meanwhile).
+    fn lease_proof_mark(&self, hash: &str, how: &str) {
+        if let Some(mut l) = self.lease_kept().filter(|l| l["state"] == "paid" && l["payment_hash"] == hash) {
+            l["proof"] = how.into();
+            let _ = self.lease_keep(Some(&l));
+        }
     }
 
     fn lease_paid(&self, mut l: Value) -> Result<(bool, String), String> {

@@ -49,6 +49,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # that says anything else.
 MEMO = "Room to be paid"
 QUOTE_S = 900  # how long a quote may be paid
+PROOF_MOST = 250  # transactions behind a funding handed to a buyer: its wallet looks up at most 256
+PROOF_ITEM_MOST = 11_000  # one of them, as JSON, in bytes: a buyer's wallet reads at most 12,000 of an answer
 MAX_OPEN_QUOTES = 20  # unpaid quotes at once: a free page must not fill the node with invoices
 NODE_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
 HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -127,11 +129,63 @@ class Lnd:
         return f"{txid}:{int(r.get('output_index', 0))}"
 
 
+class Chain:
+    """The seller's own chain node (JSON-RPC, with txindex): the transactions behind a funding, and their block proofs."""
+
+    def __init__(self, url, auth_path):
+        self.url = url
+        with open(auth_path) as f:
+            self.auth = base64.b64encode(f.read().strip().encode()).decode()
+
+    def call(self, method, *params):
+        req = urllib.request.Request(self.url, data=json.dumps({"method": method, "params": list(params), "id": 1}).encode(),
+                                     headers={"Authorization": "Basic " + self.auth, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read())["result"]
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"node {e.code}: {method}") from None
+
+
+def pinned(vin):
+    """An input that pins its transaction to this chain by itself: a P2PKH spend whose signature, in the scriptSig, ends 0x21."""
+    script = bytes.fromhex(vin.get("scriptSig", {}).get("hex", ""))
+    if vin.get("txinwitness") or vin.get("prevout", {}).get("scriptPubKey", {}).get("type") != "pubkeyhash" or not script:
+        return False
+    n = script[0]
+    return 9 <= n <= 73 and len(script) > n and script[n] == 0x21
+
+
+def funding_proof(chain, txid, split_height, most=PROOF_MOST):
+    """The transactions behind the funding `txid` that a buyer's pruned node needs to prove it is of this chain alone:
+    each as `{"raw", "proof"}` (hex; the proof is the node's `gettxoutproof`). Breadth first from the funding's
+    inputs, as the buyer's wallet searches: a branch ends at a coinbase (given, since it is what pins), at an input
+    that pins by itself, and below the split. The buyer checks every one on its own node; this list only saves it
+    from needing the old blocks."""
+    out, seen, queue = [], {txid}, [txid]
+    while queue and len(out) < most:
+        tx = chain.call("getrawtransaction", queue.pop(0), 2)
+        for vin in tx.get("vin", []):
+            prev = vin.get("txid")
+            coin = vin.get("prevout", {})
+            if not prev or prev in seen or pinned(vin) or coin.get("height", 0) < split_height:
+                continue
+            seen.add(prev)
+            p = chain.call("getrawtransaction", prev, 1)
+            out.append({"raw": p["hex"], "proof": chain.call("gettxoutproof", [prev], p["blockhash"])})
+            if not coin.get("generated"):
+                queue.append(prev)
+            if len(out) >= most:
+                break
+    return out
+
+
 class Leases:
     """The quotes and leases, kept in one file; every change is written before it is relied on."""
 
-    def __init__(self, lnd, path, size, fee, total, per_day, now=time.time):
+    def __init__(self, lnd, path, size, fee, total, per_day, now=time.time, chain=None, split_height=961_640):
         self.lnd, self.path, self.size, self.fee, self.total, self.per_day, self.now = lnd, path, size, fee, total, per_day, now
+        self.chain, self.split_height, self.proofs = chain, split_height, {}
         self.lock = threading.Lock()
         self.rows = []
         if os.path.exists(path):
@@ -208,6 +262,27 @@ class Leases:
                         out["funding_txid"] = r["channel_point"].split(":")[0]
                     return out
         raise Refused(404, "unknown", "no such quote")
+
+    def proof(self, payment_hash, i):
+        """Item `i` of the transactions behind the lease's funding, and how many there are: `{"count", "raw", "proof"}`
+        (`count` 0: none are needed; an item too large for one answer comes without its `raw`)."""
+        if self.chain is None:
+            raise Refused(404, "no_proofs", "this seller hands over no funding proofs")
+        with self.lock:
+            point = next((r.get("channel_point") for r in self.rows if r["payment_hash"] == payment_hash and r["state"] == "open"), None)
+            if not point:
+                raise Refused(404, "unknown", "no such lease")
+            items = self.proofs.get(point)
+        if items is None:
+            items = funding_proof(self.chain, point.split(":")[0], self.split_height)
+            with self.lock:
+                self.proofs[point] = items
+        if not 0 <= i < max(len(items), 1):
+            raise Refused(400, "i", "no such item")
+        out = {"count": len(items)}
+        if items and len(json.dumps(items[i])) <= PROOF_ITEM_MOST:
+            out.update(items[i])
+        return out
 
     def cancel(self, r, reason):
         try:
@@ -311,6 +386,12 @@ def handler_for(leases):
                 if not HASH.match(h):
                     return self.answer(400, {"error": "hash", "reason": "hash must be a payment hash: 64 hex characters"})
                 return self.run(lambda: leases.status(h))
+            if u.path == "/lease/proof":
+                q = urllib.parse.parse_qs(u.query)
+                h, i = q.get("hash", [""])[0].lower(), q.get("i", ["0"])[0]
+                if not HASH.match(h) or not i.isdigit() or len(i) > 4:
+                    return self.answer(400, {"error": "hash", "reason": "hash is a payment hash (64 hex characters) and i a number"})
+                return self.run(lambda: leases.proof(h, int(i)))
             self.answer(404, {"error": "not_found", "reason": "no such page"})
 
         def do_POST(self):
@@ -339,8 +420,12 @@ def main():
     ap.add_argument("--fee-sats", type=int, default=5_000)
     ap.add_argument("--total-sats", type=int, default=5_000_000)
     ap.add_argument("--per-day", type=int, default=2)
+    ap.add_argument("--node-url", help="the seller's chain node (JSON-RPC, txindex=1): with it, a buyer is handed the funding's proof")
+    ap.add_argument("--node-auth", help="a file holding that node's user:password")
+    ap.add_argument("--split-height", type=int, default=961_640)
     a = ap.parse_args()
-    leases = Leases(Lnd(a.lnd, a.macaroon, a.tls_cert), a.state, a.size_sats, a.fee_sats, a.total_sats, a.per_day)
+    chain = Chain(a.node_url, a.node_auth) if a.node_url and a.node_auth else None
+    leases = Leases(Lnd(a.lnd, a.macaroon, a.tls_cert), a.state, a.size_sats, a.fee_sats, a.total_sats, a.per_day, chain=chain, split_height=a.split_height)
     host, port = a.listen.rsplit(":", 1)
     srv = ThreadingHTTPServer((host, int(port)), handler_for(leases))
 

@@ -166,6 +166,42 @@ class LeaseTests(unittest.TestCase):
         again.step()
         self.assertEqual((len(self.lnd.opened), again.status(h)["state"], self.lnd.settled), (1, "open", [h]), "no second channel")
 
+    def test_the_transactions_behind_a_funding_are_listed_breadth_first_to_what_pins_it(self):
+        class Node:
+            """funding <- a <- (coinbase c1 | b, pinned by itself) ; funding's second input is below the split."""
+            txs = {
+                "f": {"vin": [{"txid": "a", "prevout": {"height": 970_100, "scriptPubKey": {"type": "witness_v0_keyhash"}}, "txinwitness": ["00"]},
+                              {"txid": "old", "prevout": {"height": 900_000}}]},
+                "a": {"hex": "aa", "blockhash": "ba", "vin": [
+                    {"txid": "c1", "prevout": {"height": 970_000, "generated": True}},
+                    {"txid": "b", "prevout": {"height": 970_050}}]},
+                "c1": {"hex": "c1", "blockhash": "bc", "vin": [{"coinbase": "00"}]},
+                "b": {"hex": "bb", "blockhash": "bb", "vin": [
+                    {"txid": "deep", "scriptSig": {"hex": "09" + "30" * 8 + "21" + "2102"}, "prevout": {"height": 969_000, "scriptPubKey": {"type": "pubkeyhash"}}}]},
+            }
+
+            def call(self, method, *p):
+                if method == "getrawtransaction":
+                    return self.txs[p[0]]
+                assert method == "gettxoutproof" and self.txs[p[0][0]]["blockhash"] == p[1]
+                return "proof-" + p[0][0]
+
+        items = ls.funding_proof(Node(), "f", 961_640)
+        self.assertEqual(items, [{"raw": "aa", "proof": "proof-a"}, {"raw": "c1", "proof": "proof-c1"}, {"raw": "bb", "proof": "proof-b"}])
+        self.assertEqual(len(ls.funding_proof(Node(), "f", 961_640, most=2)), 2)
+        # served one at a time, for an open lease only
+        self.leases.chain = Node()
+        h = self.leases.quote(HOST)["payment_hash"]
+        with self.assertRaises(ls.Refused):
+            self.leases.proof(h, 0)
+        self.lnd.invoices[h] = "ACCEPTED"
+        self.leases.step()
+        row = next(r for r in self.leases.rows if r["payment_hash"] == h)
+        self.leases.proofs[row["channel_point"]] = items
+        self.assertEqual(self.leases.proof(h, 1), {"count": 3, "raw": "c1", "proof": "proof-c1"})
+        with self.assertRaises(ls.Refused):
+            self.leases.proof(h, 3)
+
     def test_over_http(self):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), ls.handler_for(self.leases))
         threading.Thread(target=srv.serve_forever, daemon=True).start()

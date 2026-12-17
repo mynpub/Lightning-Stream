@@ -1359,7 +1359,7 @@ impl App {
             let n = int(ln.get("usable_channels"));
             let can = crate::pay_feedback::spendable_sats(&ln).map(|c| format!(" It can send about {} now.", money(c))).unwrap_or_default();
             // a seller: what it can be paid, too
-            let paid = if self.cfg.sell && ln.get("channels").is_some() { format!(" It can be paid about {}.", money(crate::lease::inbound_sats(&ln))) } else { String::new() };
+            let paid = if self.cfg.sell && ln.get("channels").is_some() { format!(" It can be paid about {} sats.", crate::html::group3(crate::lease::inbound_sats(&ln).max(0) as u64)) } else { String::new() };
             format!("<span class=\"pill good\">Ready to pay</span> Your Lightning node is connected, with {n} channel{} to pay through.{can}{paid}", if n == 1 { "" } else { "s" })
         } else if ack {
             "<span class=\"pill warn\">One last step</span> Confirm that the app may pay with real money. <a href=\"./lightning#ack\">Start paying</a>".into()
