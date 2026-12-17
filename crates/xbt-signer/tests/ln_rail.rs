@@ -707,8 +707,8 @@ fn over_budget_is_denied_before_any_htlc() {
     let r = rig4.pay(&inv, 1000);
     assert_eq!(r["verdict"], "allow", "{r}");
     assert_eq!(rig4.ln.sent(), 1);
-    let (inv, _) = rig4.invoice(5000, 7, XBT);
-    let r = rig4.pay(&inv, 6000);
+    let (inv, _) = rig4.invoice(2000, 7, XBT);
+    let r = rig4.pay(&inv, 3000);
     assert_eq!((&r["verdict"], &r["rule"]), (&json!("needs_human"), &json!("human_threshold")), "{r}");
     let rig5 = LnRig::new(json!({"allowlist": [PROVIDER], "counterparties": {PROVIDER: {"ln_node": format!("02{}", "ab".repeat(32))}}}));
     let (inv, _) = rig5.invoice(200, 8, XBT);
