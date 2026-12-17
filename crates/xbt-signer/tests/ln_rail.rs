@@ -715,24 +715,24 @@ fn a_lease_the_owner_signed_for_is_paid_past_the_list_and_the_single_payment_cap
     let _g = ENV.lock().unwrap_or_else(|p| p.into_inner());
     let rig = LnRig::new(json!({"allowlist": [PROVIDER]}));
     let exp = rig.clock.load(Ordering::SeqCst) as i64 + 600;
-    let lease = |hash: &str, max: i64, signed_max: i64| json!({"expiry": exp, "signature": sign_human(&xbt_signer::approval::lease_message(hash, signed_max, exp))});
+    let lease = |hash: &str, signed_max: i64| json!({"expiry": exp, "signature": sign_human(&xbt_signer::approval::lease_message(hash, signed_max, exp))});
     let (inv, hash) = rig.invoice(5500, 31, XBT);
     assert_eq!(rig.pay(&inv, 5600)["rule"], "allowlist", "unsigned: the rules as they are");
     // signed for another most, or another invoice: not this payment's signature
-    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&hash, 5600, 5000)}));
+    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&hash, 5000)}));
     assert_eq!((&r["verdict"], &r["rule"]), (&json!("deny"), &json!("human_sig")), "{r}");
-    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&"00".repeat(32), 5600, 5600)}));
+    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&"00".repeat(32), 5600)}));
     assert_eq!(r["rule"], "human_sig", "{r}");
     assert_eq!(rig.ln.sent(), 0);
-    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&hash, 5600, 5600)}));
+    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&hash, 5600)}));
     assert_eq!((&r["verdict"], &r["status"]), (&json!("allow"), &json!("SUCCEEDED")), "{r}");
     assert_eq!(rig.ln.sent(), 1);
     // the day's budget (6,000) is the owner's still: a second one does not fit, signed or not
     let (inv2, hash2) = rig.invoice(2000, 32, XBT);
-    let r = rig.call("ln_pay", json!({"invoice": inv2, "max_sats": 2100, "lease": lease(&hash2, 2100, 2100)}));
+    let r = rig.call("ln_pay", json!({"invoice": inv2, "max_sats": 2100, "lease": lease(&hash2, 2100)}));
     assert_eq!((&r["verdict"], &r["rule"]), (&json!("deny"), &json!("daily_budget")), "{r}");
     // and that signature is spent
-    let r = rig.call("ln_pay", json!({"invoice": inv2, "max_sats": 2100, "lease": lease(&hash2, 2100, 2100)}));
+    let r = rig.call("ln_pay", json!({"invoice": inv2, "max_sats": 2100, "lease": lease(&hash2, 2100)}));
     assert_eq!(r["rule"], "human_sig_replay", "{r}");
     // an approval that reaches more than an hour ahead is refused
     let far = exp + 2 * 3600;
