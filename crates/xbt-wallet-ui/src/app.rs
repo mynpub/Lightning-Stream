@@ -251,7 +251,7 @@ pub fn starter_policy_for(chain: &str, held: Option<i64>) -> Value {
         // sized so that a new owner can watch and ask for days without meeting a limit, while one bad shop costs at most half a
         // day's total: a sat is worth little here (a film is a few thousand), so the day's total is in the millions
         for (k, v) in [("max_per_tx_sats", 500_000), ("daily_budget_sats", STARTER_DAILY_SATS), ("weekly_budget_sats", 20_000_000), ("per_counterparty_cap_sats", 10_000_000),
-                       ("per_counterparty_daily_sats", STARTER_PER_SELLER_DAILY_SATS), ("human_threshold_sats", 1_000_000), ("hot_balance_cap_sats", 50000)] {
+                       ("per_counterparty_daily_sats", STARTER_PER_SELLER_DAILY_SATS), ("human_threshold_sats", 1_000_000), ("hot_balance_cap_sats", STARTER_DAILY_SATS)] {
             p[k] = json!(v);
         }
         p["ln"]["split_height"] = json!(MAINNET_SPLIT_HEIGHT);
