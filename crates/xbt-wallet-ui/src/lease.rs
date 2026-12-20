@@ -22,6 +22,8 @@ const MAX_FEE_SATS: i64 = 100_000;
 const PROOF_MOST: usize = 250;
 /// The most pieces one of them comes in (8,000 hex characters each: the wallet takes transactions up to 400,000 bytes).
 const PROOF_PARTS_MOST: u64 = 100;
+/// How long before a proof that could not be fetched or kept is asked for again.
+const PROOF_RETRY_S: i64 = 1_800;
 /// A paid lease is shown as opening for this long at most; one whose funding proof is still to be fetched is kept
 /// (and asked for) up to [`PROOF_WAIT_S`].
 const SHOWN_PAID_S: i64 = 2 * 86_400;
@@ -115,7 +117,7 @@ impl App {
         let gone = match v["state"].as_str()? {
             // an offer not taken ends with its payment request
             "quoted" | "approve" => v["expires"].as_i64().unwrap_or(0) <= now,
-            "paid" => v["paid_ts"].as_i64().unwrap_or(0) + if v["proof"].is_null() { PROOF_WAIT_S } else { SHOWN_PAID_S } <= now,
+            "paid" => v["paid_ts"].as_i64().unwrap_or(0) + if v["proof"] == "kept" || v["proof"] == "none" { SHOWN_PAID_S } else { PROOF_WAIT_S } <= now,
             "paying" => false,
             _ => true,
         };
@@ -258,12 +260,14 @@ impl App {
     /// wallet can be paid through leased room and cannot pay through it (the first live lease). Called now and then
     /// while the app runs; a seller that cannot be reached is asked again next time.
     pub fn lease_proof_step(&self) {
-        let Some(l) = self.lease_kept().filter(|l| l["state"] == "paid" && l["proof"].is_null()) else { return };
+        // "kept" or "none": dealt with. Anything else (nothing yet, or an older app's word) is asked for, at most every half hour
+        let Some(l) = self.lease_kept().filter(|l| l["state"] == "paid" && l["proof"] != "kept" && l["proof"] != "none"
+            && l["proof_tried"].as_i64().unwrap_or(0) + PROOF_RETRY_S <= crate::now()) else { return };
         let Some(hash) = l["payment_hash"].as_str().map(str::to_string) else { return };
         let (mut items, mut i, mut count) = (vec![], 0usize, 1usize);
         while i < count.min(PROOF_MOST) {
             // a large transaction comes in pieces of its hex; its proof with the first
-            let (mut raw, mut proof, mut part, mut parts) = (String::new(), Value::Null, 0u64, 1u64);
+            let (mut raw, mut proof, mut height, mut part, mut parts) = (String::new(), Value::Null, Value::Null, 0u64, 1u64);
             while part < parts.min(PROOF_PARTS_MOST) {
                 match self.lease_ask("GET", &format!("/lease/proof?hash={hash}&i={i}&part={part}"), None) {
                     Ok(v) => {
@@ -271,24 +275,43 @@ impl App {
                         parts = v["parts"].as_u64().unwrap_or(1);
                         raw.push_str(v["raw"].as_str().unwrap_or(""));
                         if part == 0 {
-                            proof = v["proof"].clone();
+                            (proof, height) = (v["proof"].clone(), v["height"].clone());
                         }
                     }
                     // a seller that hands none over is not asked again
                     Err(e) if e.contains("hands over no funding proofs") => return self.lease_proof_mark(&hash, "none"),
-                    Err(_) => return,
+                    Err(e) => return self.lease_proof_later(&hash, &format!("the seller could not be asked for item {i}: {e}")),
                 }
                 part += 1;
             }
             if !raw.is_empty() && proof.is_string() {
-                items.push(json!({"raw": raw, "proof": proof}));
+                items.push(json!({"raw": raw, "proof": proof, "height": height}));
             }
             i += 1;
         }
-        if !items.is_empty() && !self.call("ln_funding_proof", json!({"items": items})).is_ok_and(|r| ok_of(&r)) {
-            return;
+        if items.is_empty() {
+            return if count == 0 { self.lease_proof_mark(&hash, "none") } else { self.lease_proof_later(&hash, "the seller's answers held no transaction") };
         }
-        self.lease_proof_mark(&hash, "done");
+        let asked = items.len();
+        match self.call("ln_funding_proof", json!({"items": items})) {
+            // every one checked on this box's node and kept
+            Ok(r) if ok_of(&r) && r["checked"].as_u64() == Some(asked as u64) => {
+                eprintln!("xbt-wallet-ui: room to be paid: {asked} transactions behind the new connection's funding were checked on your node and kept");
+                self.lease_proof_mark(&hash, "kept")
+            }
+            Ok(r) => self.lease_proof_later(&hash, &format!("the wallet kept {} of {asked}: {}", r["checked"], r.get("refused").or(r.get("reason")).unwrap_or(&Value::Null))),
+            Err(e) => self.lease_proof_later(&hash, &e),
+        }
+    }
+
+    /// The proof could not be fetched or was not all kept: said in the log, and tried again in half an hour.
+    fn lease_proof_later(&self, hash: &str, why: &str) {
+        eprintln!("xbt-wallet-ui: room to be paid: the proof of the new connection's funding is not in yet ({}); trying again in half an hour",
+                  why.chars().filter(|c| !c.is_control()).take(400).collect::<String>());
+        if let Some(mut l) = self.lease_kept().filter(|l| l["state"] == "paid" && l["payment_hash"] == hash) {
+            l["proof_tried"] = crate::now().into();
+            let _ = self.lease_keep(Some(&l));
+        }
     }
 
     /// Write down that the proof of the lease paid with `hash` is dealt with (the record as it is now: the owner may
