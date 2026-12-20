@@ -140,9 +140,9 @@ pub fn stream_token(csrf: &str) -> String {
 pub const STARTER_RENTAL_BUDGET_SATS: i64 = 200_000;
 
 /// What the starter rules let one seller be paid on mainnet in any 24 hours (`per_counterparty_daily_sats`):
-/// half the day's total, so one shop cannot take the whole day. A film on the demo shop is about 5,000 sat at
+/// under half the day's total (and a stop of the Limits slider), so one shop cannot take the whole day. A film on the demo shop is about 5,000 sat at
 /// 20 sat a MiB: hundreds fit (0.2.5's 5,000 stopped a film near its end).
-pub const STARTER_PER_SELLER_DAILY_SATS: i64 = 2_500_000;
+pub const STARTER_PER_SELLER_DAILY_SATS: i64 = 2_000_000;
 
 /// What the starter rules let the wallet spend on mainnet in any 24 hours (`daily_budget_sats`), and the
 /// day's budget of stream tickets: above [`STARTER_PER_SELLER_DAILY_SATS`], so a day at one shop leaves room
@@ -211,11 +211,39 @@ fn back_page(back: Option<&str>) -> Option<&'static str> {
 const LIMIT_STEPS: [i64; 15] = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000];
 
 /// The limits of the Limits page: the rule each changes, its name there, and what it means.
-const LIMITS: [(&str, &str, &str); 3] = [
+const LIMITS: [(&str, &str, &str); 4] = [
+    ("max_per_tx_sats", "One payment", "The most any single payment may be."),
     ("daily_budget_sats", "In a day", "The most the app may spend in any 24 hours, on everything together."),
     ("weekly_budget_sats", "In a week", "The most the app may spend in any 7 days."),
     ("per_counterparty_daily_sats", "One shop, in a day", "The most any one shop may be paid in any 24 hours."),
 ];
+
+/// The rules behind the Limits page's four, raised (never lowered) to where those four can take effect: a slider
+/// moved up would otherwise change nothing, stopped by a rule the page does not show. The app asks first only above
+/// one payment's limit; one shop's total is at least four of its days (and no more than a week's limit, unless it
+/// already was); the day's stream tickets and the box's own coins follow the day; and the node may hold what a
+/// channel can ([`STARTER_EXPOSURE_CAP_SATS`]) where it has a cap at all.
+fn raise_limits_behind(p: &mut Value) {
+    let n = |p: &Value, k: &str| p.get(k).and_then(Value::as_i64);
+    let (Some(one), Some(day), Some(week), Some(shop)) = (n(p, "max_per_tx_sats"), n(p, "daily_budget_sats"), n(p, "weekly_budget_sats"), n(p, "per_counterparty_daily_sats")) else { return };
+    let up = |p: &mut Value, k: &str, least: i64| {
+        if n(p, k).is_some_and(|cur| cur < least) {
+            p[k] = Value::from(least);
+        }
+    };
+    up(p, "human_threshold_sats", one);
+    up(p, "per_counterparty_cap_sats", shop.saturating_mul(4).min(week).max(shop));
+    // 0: no cap on the box's own coins at all
+    if n(p, "hot_balance_cap_sats").is_some_and(|c| c > 0) {
+        up(p, "hot_balance_cap_sats", day);
+    }
+    if let Some(ln) = p.get_mut("ln").filter(|l| l.get("exposure_cap_sats").is_some()) {
+        up(ln, "exposure_cap_sats", STARTER_EXPOSURE_CAP_SATS);
+    }
+    if let Some(t) = p.get_mut("tickets").and_then(|t| t.get_mut("tasks")).and_then(|t| t.get_mut("default")) {
+        up(t, "budget_sats", day);
+    }
+}
 
 /// A slider's stops: [`LIMIT_STEPS`], and the limit as it is now where that is none of them.
 fn limit_steps(now: i64) -> Vec<i64> {
@@ -251,7 +279,7 @@ pub fn starter_policy_for(chain: &str, held: Option<i64>) -> Value {
         // sized so that a new owner can watch and ask for days without meeting a limit, while one bad shop costs at most half a
         // day's total: a sat is worth little here (a film is a few thousand), so the day's total is in the millions
         for (k, v) in [("max_per_tx_sats", 500_000), ("daily_budget_sats", STARTER_DAILY_SATS), ("weekly_budget_sats", 20_000_000), ("per_counterparty_cap_sats", 10_000_000),
-                       ("per_counterparty_daily_sats", STARTER_PER_SELLER_DAILY_SATS), ("human_threshold_sats", 1_000_000), ("hot_balance_cap_sats", STARTER_DAILY_SATS)] {
+                       ("per_counterparty_daily_sats", STARTER_PER_SELLER_DAILY_SATS), ("human_threshold_sats", 500_000), ("hot_balance_cap_sats", STARTER_DAILY_SATS)] {
             p[k] = json!(v);
         }
         p["ln"]["split_height"] = json!(MAINNET_SPLIT_HEIGHT);
@@ -984,7 +1012,7 @@ impl App {
         b
     }
 
-    /// `GET /limits`: the three limits most owners ever change, as sliders. Each slider moves over [`LIMIT_STEPS`] and
+    /// `GET /limits`: the four limits most owners ever change, as sliders. Each slider moves over [`LIMIT_STEPS`] and
     /// the limit as it is now, so opening the page and pressing the button changes nothing.
     fn limits_page(&self, ctx: &Ctx) -> Resp {
         let cur = match self.call("policy_get", json!({})) {
@@ -1010,7 +1038,8 @@ impl App {
                 crate::html::group3(now.max(0) as u64), crate::html::group3(steps[0] as u64), crate::html::group3(steps[steps.len() - 1] as u64)));
         }
         b.push_str("<button>Review the change</button></form>\
-            <p class=\"small\">A week's limit is never under a day's, and one shop's never over the day's: the app evens them out when you review. \
+            <p class=\"small\">A week's limit is never under a day's, and one shop's or one payment's never over the day's: the app evens them out when \
+            you review, and raises the few rules behind these so that a limit you raise takes effect. \
             Every other rule (who may be paid, when the app asks you first) is in <a href=\"./policy\">all spending rules</a>.</p>");
         self.page("Limits", ctx, b)
     }
@@ -1040,6 +1069,13 @@ impl App {
         }
         if let (Some(day), Some(shop)) = (n(&p, "daily_budget_sats"), n(&p, "per_counterparty_daily_sats")) {
             p["per_counterparty_daily_sats"] = Value::from(shop.min(day));
+        }
+        // only with a slider moved: pressing the button on the page as it opened changes nothing
+        if LIMITS.iter().any(|(k, _, _)| p.get(*k) != cur["policy"].get(*k)) {
+            if let (Some(day), Some(one)) = (n(&p, "daily_budget_sats"), n(&p, "max_per_tx_sats")) {
+                p["max_per_tx_sats"] = Value::from(one.min(day));
+            }
+            raise_limits_behind(&mut p);
         }
         let as_json = HashMap::from([("mode".to_string(), "json".to_string()), ("json".to_string(), p.to_string()), ("back".to_string(), "./limits".to_string())]);
         self.policy_preview(ctx, &as_json)
@@ -2271,7 +2307,9 @@ impl App {
             }
             b.push_str("</tbody></table></div></details>");
         }
-        let w = strs("warnings");
+        // from the Limits page: not the standing note on the rental task, which the sliders do not touch
+        let from_limits = f.get("back").map(String::as_str) == Some("./limits");
+        let w: Vec<String> = strs("warnings").into_iter().filter(|x| !(from_limits && x.contains(".rental: this task's payments are outside"))).collect();
         if !w.is_empty() {
             b.push_str("<div class=\"flash warn\"><ul>");
             for x in w {
