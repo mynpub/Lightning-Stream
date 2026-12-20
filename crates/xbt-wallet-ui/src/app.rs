@@ -140,19 +140,19 @@ pub fn stream_token(csrf: &str) -> String {
 pub const STARTER_RENTAL_BUDGET_SATS: i64 = 200_000;
 
 /// What the starter rules let one seller be paid on mainnet in any 24 hours (`per_counterparty_daily_sats`):
-/// a film on the demo shop (about 5,000 sat at 20 sat a MiB) several times over. 0.2.5's 5,000 stopped a film
-/// near its end.
-pub const STARTER_PER_SELLER_DAILY_SATS: i64 = 20_000;
+/// half the day's total, so one shop cannot take the whole day. A film on the demo shop is about 5,000 sat at
+/// 20 sat a MiB: hundreds fit (0.2.5's 5,000 stopped a film near its end).
+pub const STARTER_PER_SELLER_DAILY_SATS: i64 = 2_500_000;
 
 /// What the starter rules let the wallet spend on mainnet in any 24 hours (`daily_budget_sats`), and the
 /// day's budget of stream tickets: above [`STARTER_PER_SELLER_DAILY_SATS`], so a day at one shop leaves room
 /// for another.
-pub const STARTER_DAILY_SATS: i64 = 25_000;
+pub const STARTER_DAILY_SATS: i64 = 5_000_000;
 
-/// The least `ln.exposure_cap_sats` the starter rules set on mainnet: 1,000,000 sats, so a node of
-/// ordinary size is not refused at the first payment (0.2.1's 100,000 refused a node holding
-/// 287,070). What the app may spend stays under the spending limits; this only bounds the node.
-pub const STARTER_EXPOSURE_CAP_SATS: i64 = 1_000_000;
+/// The least `ln.exposure_cap_sats` the starter rules set on mainnet: 10 XBT, the most one channel holds, so
+/// a deposit made after the rules were set is not refused at its first payment (the rules are set before the
+/// first deposit, when the node holds nothing; 1,000,000 would refuse an owner who then deposits more). What the app may spend stays under the spending limits; this only bounds the node.
+pub const STARTER_EXPOSURE_CAP_SATS: i64 = 1_000_000_000;
 
 /// The exposure cap the starter rules suggest for a node that holds `held` sats in its channels:
 /// twice that, rounded up to 10,000 sats, and never below [`STARTER_EXPOSURE_CAP_SATS`]. The signer
@@ -208,7 +208,7 @@ fn back_page(back: Option<&str>) -> Option<&'static str> {
 }
 
 /// The amounts a limit's slider stops at, in sats.
-const LIMIT_STEPS: [i64; 10] = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000];
+const LIMIT_STEPS: [i64; 15] = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000];
 
 /// The limits of the Limits page: the rule each changes, its name there, and what it means.
 const LIMITS: [(&str, &str, &str); 3] = [
@@ -248,10 +248,10 @@ pub fn starter_policy_for(chain: &str, held: Option<i64>) -> Value {
            "split_window_s": 600, "approval_ttl_s": 900, "hot_balance_cap_sats": 1500000, "anchor_interval_s": 300,
            "ln": {"enabled": true}, "tickets": {"enabled": true, "tasks": {"default": {"budget_sats": 100000}, "hashrate": {"budget_sats": 100000}}}});
     if chain == "main" {
-        // sized so that a first film at one shop (about 5,000 sat at 20 sat a MiB) and some AI fit in a day with that shop, and
-        // two or three shops in a day: the most to one seller in a day is under the day's total, and a week's under the week's
-        for (k, v) in [("max_per_tx_sats", 2000), ("daily_budget_sats", STARTER_DAILY_SATS), ("weekly_budget_sats", 60_000), ("per_counterparty_cap_sats", 50_000),
-                       ("per_counterparty_daily_sats", STARTER_PER_SELLER_DAILY_SATS), ("human_threshold_sats", 1000), ("hot_balance_cap_sats", 50000)] {
+        // sized so that a new owner can watch and ask for days without meeting a limit, while one bad shop costs at most half a
+        // day's total: a sat is worth little here (a film is a few thousand), so the day's total is in the millions
+        for (k, v) in [("max_per_tx_sats", 500_000), ("daily_budget_sats", STARTER_DAILY_SATS), ("weekly_budget_sats", 20_000_000), ("per_counterparty_cap_sats", 10_000_000),
+                       ("per_counterparty_daily_sats", STARTER_PER_SELLER_DAILY_SATS), ("human_threshold_sats", 1_000_000), ("hot_balance_cap_sats", STARTER_DAILY_SATS)] {
             p[k] = json!(v);
         }
         p["ln"]["split_height"] = json!(MAINNET_SPLIT_HEIGHT);
@@ -1368,7 +1368,7 @@ impl App {
         } else {
             "<span class=\"pill warn\">Not connected</span> Connect your Lightning node to pay for services. <a href=\"./lightning\">Connect it</a>".into()
         };
-        b.push_str(&format!("<p class=\"status-line\">{line} · <a href=\"./wallet\">Wallet</a></p>"));
+        b.push_str(&format!("<p class=\"status-line\">{line} <a href=\"./wallet\">Wallet</a></p>"));
         self.page("Home", ctx, b)
     }
 
@@ -3420,9 +3420,11 @@ fn closing_words(count: i64, sats: i64, blocks: i64) -> String {
                else if blocks < 9 { "in an hour or two".to_string() }
                else if blocks < 144 { format!("in about {} hours", (blocks * 10 + 59) / 60) }
                else { format!("in about {} days", (blocks + 143) / 144) };
+    // what came back goes into a new connection with nobody asked, where it is enough for one
+    let next = if sats >= MIN_CHANNEL_SATS { "The app then opens a new connection with them by itself: there is nothing for you to do. Until then you can pay only through the connections you have left." }
+               else { "Until then you can pay only through the connections you have left. <a href=\"./add-money\">Add money</a> opens a new one." };
     format!("<div class=\"flash warn\" id=\"connection-closing\"><span class=\"pill warn\">Closed</span> {} closed. Nothing is lost: \
-        <strong class=\"money\">{} sats</strong> of yours {} coming back to your Lightning node, and can be used again {when}. Until then you can \
-        pay only through the connections you have left. <a href=\"./add-money\">Add money</a> opens a new one.</div>",
+        <strong class=\"money\">{} sats</strong> of yours {} coming back to your Lightning node, {when}. {next}</div>",
         if count == 1 { "One of your connections has".to_string() } else { format!("{count} of your connections have") },
         crate::html::group3(sats.max(0) as u64), if sats == 1 { "is" } else { "are" })
 }
@@ -3435,6 +3437,8 @@ mod closing_words_tests {
         assert!(c.contains("One of your connections has closed") && c.contains("251,210 sats") && c.contains("in about 22 hours") && c.contains("Nothing is lost"), "{c}");
         assert!(super::closing_words(2, 5, 0).contains("2 of your connections have closed") && super::closing_words(2, 5, 0).contains("within about an hour"));
         assert!(super::closing_words(1, 5, 2016).contains("in about 14 days"));
+        assert!(c.contains("opens a new connection with them by itself") && !c.contains("add-money"), "{c}");
+        assert!(super::closing_words(1, 5, 0).contains("add-money"));
     }
 }
 

@@ -64,6 +64,7 @@ fn a_deposit_is_found_and_forwarded_once_on_the_owner_s_signature() {
 struct FakeOpen {
     calls: std::sync::Mutex<Vec<String>>,
     unreachable: std::sync::atomic::AtomicBool,
+    back: std::sync::Mutex<Vec<serde_json::Value>>,
 }
 
 impl xbt_signer::ln_open::OpenBackend for FakeOpen {
@@ -88,6 +89,9 @@ impl xbt_signer::ln_open::OpenBackend for FakeOpen {
     }
     fn pending(&self) -> xbt402::Result<Vec<serde_json::Value>> {
         Ok(vec![])
+    }
+    fn returned(&self) -> xbt402::Result<Vec<serde_json::Value>> {
+        Ok(self.back.lock().unwrap().clone())
     }
 }
 
@@ -270,6 +274,91 @@ fn one_approval_orders_the_deposit_forwarded_and_its_channel_opened_by_the_watch
     assert_eq!(call(&s, "funding_order_cancel", json!({}))["cancelled"], true);
     chain.mine(1);
     assert!(s.funding_order_step_for_test().is_none() && call(&s, "funding_status", json!({}))["order"].is_null());
+}
+
+/// After a close, the coins that came back go into a new channel to the same node with nobody asked: only a coin
+/// from a channel this app opened, only to that channel's node, not a small one, not twice, and not without end.
+#[test]
+fn the_coins_a_closed_channel_gave_back_open_a_new_one_to_the_same_node() {
+    use xbt_signer::approval::funding_order_message;
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    env_for(dir.path());
+    let chain = FakeChain::new("regtest", 6_720);
+    let root = root_with(dir.path(), &runbook_policy(json!({})));
+    let node = std::sync::Arc::new(FakeOpen::default());
+    let s = xbt_signer::signer::Signer::new(&root, xbt_signer::signer::SignerOptions { node: Some(chain.clone()), ln_open: Some(node.clone()), ..Default::default() }).unwrap();
+    let st = call(&s, "deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    let peer = format!("02{}", "ab".repeat(32));
+    let host = "203.0.113.7:9735";
+    let exp = xbt_signer::pyjson::now_f64() as i64 + 86_400;
+    let look_again = || {
+        let p = root.join(".run/funding.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        v["reopen"] = serde_json::Value::Null;
+        std::fs::write(&p, v.to_string()).unwrap();
+    };
+    let coin = |channel: &str, peer: &str, txid: &str, sats: i64, conf: i64| json!({"channel_txid": channel, "peer": peer, "txid": txid, "vout": 1, "sats": sats, "confirmations": conf});
+    let opens = || node.calls.lock().unwrap().iter().filter(|c| c.starts_with("open ")).count();
+
+    // no channel of this app yet: a coin from somebody's closed channel is nothing to it
+    *node.back.lock().unwrap() = vec![coin(&"ff".repeat(32), &peer, &"c1".repeat(32), 240_000, 3)];
+    assert!(s.reopen_step_for_test().is_none());
+
+    assert_eq!(call(&s, "funding_address", json!({}))["address"], TO);
+    let r = call(&s, "funding_order_set", json!({"to": TO, "peer": peer, "host": host, "expiry": exp, "signature": sign_human(&funding_order_message(&addr, TO, &peer, host, exp))}));
+    assert_eq!(r["ok"], true, "{r}");
+    chain.credit(&hex::encode([0x91; 32]), 0, 250_000, &script, true);
+    chain.mine(1);
+    assert!(s.funding_order_step_for_test().unwrap()["funding_order"]["forwarded"].is_string());
+    chain.mine(1);
+    assert_eq!(s.funding_order_step_for_test().unwrap()["funding_order"]["opened"].as_str(), Some("ff".repeat(32).as_str()));
+    assert_eq!(opens(), 1);
+
+    // not a coin of another channel, of another node, a small one, or an unconfirmed one
+    let other = format!("03{}", "cd".repeat(32));
+    *node.back.lock().unwrap() = vec![coin(&"ee".repeat(32), &peer, &"c2".repeat(32), 240_000, 3), coin(&"ff".repeat(32), &other, &"c3".repeat(32), 240_000, 3),
+                                      coin(&"ff".repeat(32), &peer, &"c4".repeat(32), 19_999, 3), coin(&"ff".repeat(32), &peer, &"c5".repeat(32), 240_000, 0)];
+    look_again();
+    assert!(s.reopen_step_for_test().is_none());
+    assert_eq!(opens(), 1);
+
+    // the coin the close gave back: one channel, to the signed node at the signed address, from that coin alone
+    let c1 = "c1".repeat(32);
+    *node.back.lock().unwrap() = vec![coin(&"ff".repeat(32), &peer, &c1, 240_000, 3)];
+    assert!(s.reopen_step_for_test().is_none(), "not looked for again within the wait");
+    look_again();
+    let a = s.reopen_step_for_test().expect("reopened");
+    assert_eq!((a["reopen"]["opened"].as_str(), a["reopen"]["sats"].as_i64()), (Some("ff".repeat(32).as_str()), Some(240_000)), "{a}");
+    {
+        let calls = node.calls.lock().unwrap();
+        assert_eq!(calls[calls.len() - 2..], [format!("connect {peer}@{host}"), format!("open {peer} {c1}:1")], "{calls:?}");
+    }
+    let st = call(&s, "funding_status", json!({}));
+    assert_eq!((st["reopens"][0]["from"].as_str(), st["reopens"][0]["peer"].as_str()), (Some(format!("{c1}:1").as_str()), Some(peer.as_str())), "{st}");
+    assert!(call(&s, "history", json!({"limit": 50})).to_string().contains("channel_reopen"));
+    // the same coin never twice
+    look_again();
+    assert!(s.reopen_step_for_test().is_none());
+    assert_eq!(opens(), 2);
+
+    // a node that cannot be reached: said, and tried again later; then two more, and the fourth in a week is left
+    node.unreachable.store(true, std::sync::atomic::Ordering::SeqCst);
+    *node.back.lock().unwrap() = vec![coin(&"ff".repeat(32), &peer, &"d1".repeat(32), 230_000, 2)];
+    look_again();
+    assert!(s.reopen_step_for_test().unwrap()["reopen"]["waits"].is_string());
+    node.unreachable.store(false, std::sync::atomic::Ordering::SeqCst);
+    for t in ["d1", "d2"] {
+        *node.back.lock().unwrap() = vec![coin(&"ff".repeat(32), &peer, &t.repeat(32), 230_000, 2)];
+        look_again();
+        assert!(s.reopen_step_for_test().unwrap()["reopen"]["opened"].is_string());
+    }
+    *node.back.lock().unwrap() = vec![coin(&"ff".repeat(32), &peer, &"d3".repeat(32), 230_000, 2)];
+    look_again();
+    assert!(s.reopen_step_for_test().is_none());
+    assert_eq!(opens(), 4);
+    assert!(call(&s, "funding_status", json!({}))["reopen"]["last_error"].as_str().unwrap().contains("again and again"));
 }
 
 /// The order's `field` (a time) moved an hour back, as if that long had passed.

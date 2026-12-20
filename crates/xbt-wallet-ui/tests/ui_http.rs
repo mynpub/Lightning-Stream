@@ -179,16 +179,17 @@ fn sig(m: &[u8]) -> String {
 
 // --- auth, sessions, CSRF, headers -------------------------------------------------------------------
 
-/// The rules the signer's market test runs on (`crates/xbt-signer/tests/ticket_pay.rs`, `mainnet_starter`).
+/// The starter rules on mainnet. The rental task is the one the signer's market test runs on (`crates/xbt-signer/tests/ticket_pay.rs`,
+/// `starter_rental`); that test keeps the earlier, tighter money limits (`mainnet_starter`), which these are all above.
 #[test]
 fn the_starter_rules_on_mainnet_are_those_the_signer_is_tested_at_market_with() {
     let p = xbt_wallet_ui::app::starter_policy("main");
     assert_eq!(p["tickets"]["tasks"]["hashrate"], json!({"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}));
-    for (k, v) in [("max_per_tx_sats", 2_000), ("daily_budget_sats", 25_000), ("weekly_budget_sats", 60_000), ("per_counterparty_cap_sats", 50_000),
-                   ("per_counterparty_daily_sats", 20_000), ("velocity_max", 60), ("velocity_window_s", 3600), ("human_threshold_sats", 1_000), ("split_window_s", 600)] {
+    for (k, v) in [("max_per_tx_sats", 500_000), ("daily_budget_sats", 5_000_000), ("weekly_budget_sats", 20_000_000), ("per_counterparty_cap_sats", 10_000_000),
+                   ("per_counterparty_daily_sats", 2_500_000), ("velocity_max", 60), ("velocity_window_s", 3600), ("human_threshold_sats", 1_000_000), ("split_window_s", 600)] {
         assert_eq!(p[k], json!(v), "{k}");
     }
-    assert_eq!(p["tickets"]["tasks"]["default"]["budget_sats"], 25_000);
+    assert_eq!(p["tickets"]["tasks"]["default"]["budget_sats"], 5_000_000);
     // the caps nest: one seller's day under the day's total and under its own week, and the day under the week
     let n = |k: &str| p[k].as_i64().unwrap();
     assert!(n("per_counterparty_daily_sats") <= n("daily_budget_sats") && n("per_counterparty_daily_sats") <= n("per_counterparty_cap_sats"));
@@ -583,17 +584,17 @@ fn the_stream_tickets_budget_is_a_field_and_is_signed_as_typed() {
 #[test]
 fn the_mainnet_starter_rules_set_the_node_s_exposure_cap_from_what_it_holds() {
     use xbt_wallet_ui::app::{starter_exposure_cap, starter_policy, starter_policy_for, STARTER_EXPOSURE_CAP_SATS};
-    // 0.2.3: a node of ordinary size (287,070 sats in 0.2.1's hands-on run) is not refused at the first payment
-    assert_eq!(STARTER_EXPOSURE_CAP_SATS, 1_000_000);
+    // the rules are set before the first deposit: a deposit of any size a channel takes (10 XBT) is not refused at its first payment
+    assert_eq!(STARTER_EXPOSURE_CAP_SATS, 1_000_000_000);
     // twice what the channels hold, rounded up to 10,000, never below the least cap
-    for (held, cap) in [(0, 1_000_000), (287_070, 1_000_000), (500_000, 1_000_000), (500_001, 1_010_000), (700_000, 1_400_000), (-5, 1_000_000),
+    for (held, cap) in [(0, 1_000_000_000), (287_070, 1_000_000_000), (500_000_000, 1_000_000_000), (500_000_001, 1_000_010_000), (700_000_000, 1_400_000_000), (-5, 1_000_000_000),
                         (i64::MAX, i64::MAX / 10_000 * 10_000)] {
         assert_eq!(starter_exposure_cap(held), cap, "held {held}");
     }
     let m = starter_policy("main");
     // the Lightning section the signer's mainnet readiness test signs (xbt-signer tests/ln_rail.rs), with the starter's least cap
-    assert_eq!(m["ln"], json!({"enabled": true, "split_height": xbt_wallet_ui::app::MAINNET_SPLIT_HEIGHT, "exposure_cap_sats": 1_000_000}));
-    assert_eq!(starter_policy_for("main", Some(700_000))["ln"]["exposure_cap_sats"], json!(1_400_000));
+    assert_eq!(m["ln"], json!({"enabled": true, "split_height": xbt_wallet_ui::app::MAINNET_SPLIT_HEIGHT, "exposure_cap_sats": 1_000_000_000}));
+    assert_eq!(starter_policy_for("main", Some(700_000_000))["ln"]["exposure_cap_sats"], json!(1_400_000_000i64));
     // off mainnet the signer needs no cap: none is set
     assert!(starter_policy_for("regtest", Some(70_000))["ln"].get("exposure_cap_sats").is_none());
     assert!(xbt_signer::policy::validate_policy(&m).0.is_empty(), "{m}");
@@ -1183,8 +1184,8 @@ fn the_starter_policy_turns_the_rail_and_tickets_on_and_is_low_on_mainnet() {
     assert!(t["ln"].get("split_height").is_none());
     let m = xbt_wallet_ui::app::starter_policy("main");
     assert_eq!(m["ln"]["split_height"], json!(xbt_wallet_ui::app::MAINNET_SPLIT_HEIGHT));
-    assert!(m["max_per_tx_sats"].as_i64().unwrap() <= 2000 && m["daily_budget_sats"].as_i64().unwrap() <= 25_000);
-    assert!(m["tickets"]["tasks"]["default"]["budget_sats"].as_i64().unwrap() <= 25_000);
+    assert!(m["max_per_tx_sats"].as_i64().unwrap() <= 500_000 && m["daily_budget_sats"].as_i64().unwrap() <= 5_000_000);
+    assert!(m["tickets"]["tasks"]["default"]["budget_sats"].as_i64().unwrap() <= 5_000_000);
     // renting miners pays under its own task: there from the start, and only to listed sellers. On mainnet it's a rental
     // task (Mike's decision for 0.2.0): a budget of 200,000 sat, tickets of at most 10,000 sat, 600 sends an hour
     assert_eq!(m["tickets"]["tasks"]["hashrate"], json!({"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}));
@@ -4057,8 +4058,8 @@ fn on_mainnet_the_rules_page_suggests_the_node_s_limit_and_never_prefills_the_si
     let mut br = logged_in(&bx);
     let page = br.get("/policy").body;
     assert!(!page.contains("Paying is not turned on yet"), "paying is on: the rules in force are edited");
-    assert!(page.contains("Your Lightning node needs a limit before the app can pay through it: <span class=\"money\">1,000,000 sats"), "{page}");
-    assert!(page.contains("name=\"f_ln_exposure_cap_sats\" value=\"1000000\""), "{page}");
+    assert!(page.contains("Your Lightning node needs a limit before the app can pay through it: <span class=\"money\">1,000,000,000 sats"), "{page}");
+    assert!(page.contains("name=\"f_ln_exposure_cap_sats\" value=\"1000000000\""), "{page}");
     assert!(page.contains("the safe starter values are filled in below instead of the signer&#39;s built-in ones")
             || page.contains("the safe starter values are filled in below instead of the signer's built-in ones"), "{page}");
     let starter = xbt_wallet_ui::app::starter_policy("main");
@@ -4073,7 +4074,7 @@ fn on_mainnet_the_rules_page_suggests_the_node_s_limit_and_never_prefills_the_si
     let prev = br.post("/policy", &f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>()).body;
     let signed: Value = serde_json::from_str(&field(&prev, "text")).unwrap();
     assert_eq!((signed["ln"]["enabled"].clone(), signed["ln"]["exposure_cap_sats"].clone(), signed["max_per_tx_sats"].clone()),
-               (json!(true), json!(1000000), starter["max_per_tx_sats"].clone()), "{signed}");
+               (json!(true), json!(1000000000), starter["max_per_tx_sats"].clone()), "{signed}");
 }
 
 /// A seller that charged a call past its limit is said at the top of the wallet page, with the
@@ -6559,7 +6560,7 @@ fn the_limits_page_changes_a_limit_with_a_slider_through_the_usual_review() {
     let page = br.get("/limits").body;
     assert!(page.contains("<h1>Limits</h1>") && page.matches("type=\"range\"").count() == 3, "{page}");
     // 7,000 is no stop of the slider: it is one here, where the slider stands
-    assert!(page.contains("name=\"daily_budget_sats\" min=\"0\" max=\"10\" step=\"1\" value=\"3\" data-steps=\"1000,2000,5000,7000,10000,"), "{page}");
+    assert!(page.contains("name=\"daily_budget_sats\" min=\"0\" max=\"15\" step=\"1\" value=\"3\" data-steps=\"1000,2000,5000,7000,10000,"), "{page}");
     assert!(page.contains("Now: 7,000 sats"), "{page}");
     let same = [("daily_budget_sats", "3"), ("cur_daily_budget_sats", "7000"), ("weekly_budget_sats", "4"), ("cur_weekly_budget_sats", "20000"),
                 ("per_counterparty_daily_sats", "2"), ("cur_per_counterparty_daily_sats", "5000")];

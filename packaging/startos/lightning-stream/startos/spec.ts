@@ -240,18 +240,18 @@ export const RELAYS = ['wss://relay.lazarus-xbt.xyz', 'wss://relay.kilombino.com
  * one image set for Umbrel, StartOS, Linux and xbt-compute.
  */
 export const IMAGES: Record<ImageKey, string> = {
-  init: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-a65b948dca45@sha256:39d24f8eba4028b7f5904fd9b855708240fee083cc5b62d4482a3ea67d1c92ab',
-  signer: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-a65b948dca45@sha256:36753c4eb399500746debe953fe515368a80bac260fc62f8778e936ca5154809',
-  witness: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-a65b948dca45@sha256:e5a313b3922bbc186735ebdbefeeec66bcc524cf386c905e991521fcf77e98bc',
-  mcp: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-a65b948dca45@sha256:c86c167cab31d07af5c22bac44db11ac3b6e689155c67caa98e4909d4cc6d21c',
-  ui: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-a65b948dca45@sha256:cc602672e3eaada1aa23958b81b1eeadef3c175077eeec8ff010007d82673451',
-  gateway: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-a65b948dca45@sha256:c3e5761713ab5b3f3414677d4e442b8fac01c3c6df1e3b4478064c42269301ab',
-  connector: 'git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-a65b948dca45@sha256:52bfc36879eeb1ac4ec5d666e23f0479146530c4705208dc8db8f4c45eca90a2',
-  hashlink: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-a65b948dca45@sha256:2933437fc1621bc1b3610aaa898534e65f84794f2d24e2af35299a6f21325aa4',
+  init: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-af818d788221@sha256:73c0ac757ad4568bfa32276982adeb73c350c813e6c294daff84bb7cf4b5c525',
+  signer: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-af818d788221@sha256:ea5d0d11f642bbcfd5b0f1a2a6396b674f3eb57bbfeab10f511ec97bb816bad7',
+  witness: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-af818d788221@sha256:71a326966b3532b03378caba3b1f9fbba282ca3b5fa3ca667713d8c5634aee23',
+  mcp: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-af818d788221@sha256:6863b8e0016f7e75ec3d237a495a5eadcf76b2ef43c1f6a43e2dd3ceb42c6ac7',
+  ui: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-af818d788221@sha256:bb4e2db027aa497a0bda350ceb11d33bfcadd8ff0d33751e28d08c6d3f04399d',
+  gateway: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-af818d788221@sha256:3fed34304f78ed4658f99a85e5192fee19e85390dc7180c26b73ed2b9ba64943',
+  connector: 'git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-af818d788221@sha256:d16be4d8ff350283fab08087553b81249a49a183616993944ef55fa6e0395990',
+  hashlink: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-af818d788221@sha256:fc863ba4fc013486c01ff469e7696bdf6aeb69827f977ed0a916ca5f86db95e1',
   // not published yet (no line in images.lock): oci_build.sh --load tags it
-  vpn: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-a65b948dca45@sha256:35e21f22bd599697eb815d8fb0fe8d2fba649faef26205e31d72e256fa60d4a7',
+  vpn: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-af818d788221@sha256:f3ecdc68721acb263a6380692cc254a1fbf1ea7da3a1a4b7baaa01289d17dd5d',
   // not published yet (no line in images.lock): oci_build.sh --load tags it
-  datum: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-a65b948dca45@sha256:4159db3ff4a34c4d4d3c29527f9bf79e2db5f122b48b7462b03f3b04a1b138e2',
+  datum: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-af818d788221@sha256:8273f6333a8e46603e355461e8f6d97506863e15f23dff79fe3506ce132094ce',
 }
 
 const vol = (subpath: string | null, mountpoint: string, readonly = false): MountSpec => ({ subpath, mountpoint, readonly })
