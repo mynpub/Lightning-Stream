@@ -2337,6 +2337,11 @@ impl App {
         if let Some(to) = back {
             hidden.push(("back", to.to_string()));
         }
+        // nothing changed and nothing to confirm: nothing to sign
+        if diff.is_empty() && !visible.contains("id=\"real-money\"") {
+            b.push_str(&format!("<p><a class=\"button-link\" href=\"{}\">Back</a></p>", back.unwrap_or("./policy")));
+            return self.page("Spending rules", ctx, b);
+        }
         b.push_str(&self.signed_form(ctx, "./policy-apply", "policy", &self.human_pub(), &hidden, &visible,
                                      "Sign and apply", Ext::Bytes(msg::policy(&prev, exp, &text))));
         b.push_str(&format!("<p><a href=\"{}\">Cancel</a></p>", back.unwrap_or("./policy")));
@@ -3358,6 +3363,11 @@ fn change_words(k: &str, old: Option<&Value>, new: Option<&Value>) -> (String, V
         ("ln" | "tickets", _) => {
             leaf_changes("", old, new, &mut details);
             details.retain(|d| !d.starts_with("enabled:"));
+            for d in &mut details {
+                if let Some(rest) = d.strip_prefix("exposure_cap_sats:") {
+                    *d = format!("Most your Lightning node may hold:{rest}");
+                }
+            }
             // the stream tickets' budget by its field's label
             if k == "tickets" {
                 let label = TICKETS_BUDGET_LABEL.split(" (sats)").next().unwrap_or(TICKETS_BUDGET_LABEL);
@@ -3375,7 +3385,8 @@ fn change_words(k: &str, old: Option<&Value>, new: Option<&Value>) -> (String, V
                 }
             }
             match old {
-                Some(_) if on(old) == on(new) => format!("{name}: {}", word(on(new))),
+                // on before and after: what follows is the change, not this
+                Some(_) if on(old) == on(new) => format!("{name} (still {})", word(on(new))),
                 Some(_) => format!("{name}: {} (was {})", word(on(new)), word(on(old))),
                 None => format!("{name}: {}", word(on(new))),
             }
@@ -3777,7 +3788,7 @@ mod change_tests {
         assert_eq!(d, vec!["adds evil".to_string(), "removes c".to_string()]);
         // Lightning turned on with its exposure cap in the same change
         let (head, d) = change_words("ln", Some(&json!({"enabled": false})), Some(&json!({"enabled": true, "exposure_cap_sats": 100_000})));
-        assert_eq!((head.as_str(), d), ("Paying over Lightning: on (was off)", vec!["exposure_cap_sats: 100,000 sats".to_string()]));
+        assert_eq!((head.as_str(), d), ("Paying over Lightning: on (was off)", vec!["Most your Lightning node may hold: 100,000 sats".to_string()]));
         // a ticket cap, deep in its section
         let (_, d) = change_words("tickets", Some(&json!({"enabled": true, "seller_max_locked_sats": 2_000, "tasks": {"film": {"budget_sats": 10_000}}})),
                                   Some(&json!({"enabled": true, "seller_max_locked_sats": 9_000, "tasks": {"film": {"budget_sats": 50_000}}})));
