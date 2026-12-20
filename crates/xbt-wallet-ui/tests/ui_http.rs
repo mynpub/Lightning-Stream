@@ -186,7 +186,7 @@ fn the_starter_rules_on_mainnet_are_those_the_signer_is_tested_at_market_with() 
     let p = xbt_wallet_ui::app::starter_policy("main");
     assert_eq!(p["tickets"]["tasks"]["hashrate"], json!({"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}));
     for (k, v) in [("max_per_tx_sats", 500_000), ("daily_budget_sats", 5_000_000), ("weekly_budget_sats", 20_000_000), ("per_counterparty_cap_sats", 10_000_000),
-                   ("per_counterparty_daily_sats", 2_500_000), ("velocity_max", 60), ("velocity_window_s", 3600), ("human_threshold_sats", 1_000_000), ("split_window_s", 600)] {
+                   ("per_counterparty_daily_sats", 2_000_000), ("velocity_max", 60), ("velocity_window_s", 3600), ("human_threshold_sats", 500_000), ("split_window_s", 600)] {
         assert_eq!(p[k], json!(v), "{k}");
     }
     assert_eq!(p["tickets"]["tasks"]["default"]["budget_sats"], 5_000_000);
@@ -6558,7 +6558,7 @@ fn the_limits_page_changes_a_limit_with_a_slider_through_the_usual_review() {
     let bx = start(json!({"ln": {"enabled": true}, "daily_budget_sats": 7000, "weekly_budget_sats": 20000, "per_counterparty_daily_sats": 5000}), false, |_| {});
     let mut br = logged_in(&bx);
     let page = br.get("/limits").body;
-    assert!(page.contains("<h1>Limits</h1>") && page.matches("type=\"range\"").count() == 3, "{page}");
+    assert!(page.contains("<h1>Limits</h1>") && page.matches("type=\"range\"").count() == 4, "{page}");
     // 7,000 is no stop of the slider: it is one here, where the slider stands
     assert!(page.contains("name=\"daily_budget_sats\" min=\"0\" max=\"15\" step=\"1\" value=\"3\" data-steps=\"1000,2000,5000,7000,10000,"), "{page}");
     assert!(page.contains("Now: 7,000 sats"), "{page}");
@@ -6587,6 +6587,39 @@ fn the_limits_page_changes_a_limit_with_a_slider_through_the_usual_review() {
     let mut wild = now;
     wild[0].1 = "99";
     assert!(br.act("/limits", "/limits", &wild).body.contains("No change."));
+}
+
+/// Limits on a box whose rules were signed small: raising one payment and the day also raises the rules behind them
+/// that would stop the new limits (when the app asks first, one shop's total, the day's tickets, the node's cap),
+/// and the review names each. The standing note on the rental task is not shown: no slider touches it.
+///
+/// FAILS before: the day went to 5,000,000 behind a 2,000-sat payment limit and a 1,000,000-sat node cap.
+#[test]
+fn raising_a_limit_raises_the_rules_behind_it_and_says_so() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({"ln": {"enabled": true, "exposure_cap_sats": 1_000_000}, "max_per_tx_sats": 2000, "daily_budget_sats": 20_000, "weekly_budget_sats": 50_000,
+        "per_counterparty_daily_sats": 20_000, "per_counterparty_cap_sats": 50_000, "human_threshold_sats": 1000, "hot_balance_cap_sats": 50_000,
+        "tickets": {"enabled": true, "tasks": {"default": {"budget_sats": 20_000}, "hashrate": {"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}}}}), false, |_| {});
+    let mut br = logged_in(&bx);
+    let page = br.get("/limits").body;
+    assert!(page.contains("<span class=\"limit-title\">One payment</span>") && page.contains("name=\"max_per_tx_sats\""), "{page}");
+    // one payment to 500,000 (stop 8), the day to 5,000,000 (11), the week to 20,000,000 (13), one shop to 2,000,000 (10)
+    let r = br.act("/limits", "/limits", &[("max_per_tx_sats", "8"), ("cur_max_per_tx_sats", "2000"), ("daily_budget_sats", "11"), ("cur_daily_budget_sats", "20000"),
+        ("weekly_budget_sats", "13"), ("cur_weekly_budget_sats", "50000"), ("per_counterparty_daily_sats", "10"), ("cur_per_counterparty_daily_sats", "20000")]);
+    assert!(r.status == 200 && !r.body.contains("this task's payments are outside") && !r.body.contains("this task&#39;s payments are outside"), "{}", r.body);
+    let p: Value = serde_json::from_str(&field(&r.body, "text")).unwrap();
+    for (k, v) in [("max_per_tx_sats", 500_000i64), ("daily_budget_sats", 5_000_000), ("weekly_budget_sats", 20_000_000), ("per_counterparty_daily_sats", 2_000_000),
+                   ("human_threshold_sats", 500_000), ("per_counterparty_cap_sats", 8_000_000), ("hot_balance_cap_sats", 5_000_000)] {
+        assert_eq!(p[k], json!(v), "{k}: {p}");
+    }
+    assert_eq!((p["ln"]["exposure_cap_sats"].clone(), p["tickets"]["tasks"]["default"]["budget_sats"].clone(), p["tickets"]["tasks"]["hashrate"]["budget_sats"].clone()),
+               (json!(1_000_000_000i64), json!(5_000_000), json!(200_000)), "{p}");
+    // lowering a limit lowers nothing behind it
+    let r = br.act("/limits", "/limits", &[("max_per_tx_sats", "0"), ("cur_max_per_tx_sats", "2000"), ("daily_budget_sats", "4"), ("cur_daily_budget_sats", "20000"),
+        ("weekly_budget_sats", "5"), ("cur_weekly_budget_sats", "50000"), ("per_counterparty_daily_sats", "4"), ("cur_per_counterparty_daily_sats", "20000")]);
+    let p: Value = serde_json::from_str(&field(&r.body, "text")).unwrap();
+    assert_eq!((p["max_per_tx_sats"].clone(), p["human_threshold_sats"].clone(), p["ln"]["exposure_cap_sats"].clone(), p["per_counterparty_cap_sats"].clone()),
+               (json!(1000), json!(1000), json!(1_000_000), json!(50_000)), "{p}");
 }
 
 /// Allowing a shop in the simple view is one sheet: the change to approve (the shop on the list, tied to its node), not the
