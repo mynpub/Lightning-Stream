@@ -1368,7 +1368,7 @@ impl App {
         } else {
             "<span class=\"pill warn\">Not connected</span> Connect your Lightning node to pay for services. <a href=\"./lightning\">Connect it</a>".into()
         };
-        b.push_str(&format!("<p class=\"status-line\">{line} · <a href=\"./wallet\">Wallet</a></p>"));
+        b.push_str(&format!("<p class=\"status-line\">{line} <a href=\"./wallet\">Wallet</a></p>"));
         self.page("Home", ctx, b)
     }
 
