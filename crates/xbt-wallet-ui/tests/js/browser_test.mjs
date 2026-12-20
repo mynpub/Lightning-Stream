@@ -162,6 +162,8 @@ try {
   check("unlock after migration still works", (await ev("JSON.parse(localStorage.getItem('xbt-wallet-human-key-v1')).iter")) === 210000);
   // 5. a tampered review is refused before signing
   await go("/policy");
+  // a change, so that there is something to sign: a review of no change offers no signing
+  await set("[name=f_per_counterparty_cap_sats]", "9300");
   await submitAndWait("document.querySelector('form.policy').submit()");
   await ev("document.querySelector('pre.signed-text').textContent += ' '");
   await set("form[data-sign=policy] input.pin", PASS);
