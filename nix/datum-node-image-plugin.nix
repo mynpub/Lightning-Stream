@@ -35,7 +35,15 @@
 
   # At normal priority, not mkDefault: lnd.conf lines from the owner's own config are added to these
   # instead of replacing them (a mkDefault definition is dropped as soon as any other one exists).
+  # Large channels: a deposit becomes one channel of its whole size, and without these lnd refuses to open
+  # one above 16,777,215 sats. 10 XBT is what the node the app opens to accepts.
   services.lightning-fork.extraConfig = ''
+    [Application Options]
+    maxchansize=1000000000
+
+    [protocol]
+    protocol.wumbo-channels=true
+
     [tor]
     tor.active=true
     tor.socks=127.0.0.1:9050
