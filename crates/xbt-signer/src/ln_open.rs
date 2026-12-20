@@ -38,6 +38,37 @@ pub trait OpenBackend: Send + Sync {
     fn closing(&self) -> Result<Value> {
         Ok(json!({"count": 0, "sats": 0, "blocks": 0}))
     }
+    /// The node's confirmed coins that came back from closed channels ([`returned_of`]); a node that is not asked: none.
+    fn returned(&self) -> Result<Vec<Value>> {
+        Ok(vec![])
+    }
+}
+
+/// The coins that came back from closed channels: every confirmed coin of the node (`GET /v1/utxos`) made by the
+/// closing transaction of a closed channel (`GET /v1/channels/closed`) or by a sweep of what that close left
+/// locked. Each as `{channel_txid, peer, txid, vout, sats, confirmations}`, `channel_txid` being the closed
+/// channel's funding transaction.
+pub fn returned_of(closed: &Value, utxos: &Value) -> Vec<Value> {
+    let n = |v: &Value| v.as_str().and_then(|s| s.parse::<i64>().ok()).or(v.as_i64()).unwrap_or(0);
+    let mut from: std::collections::HashMap<String, (String, String)> = Default::default();
+    for c in closed.get("channels").and_then(Value::as_array).into_iter().flatten() {
+        let Some(funding) = c["channel_point"].as_str().and_then(|p| p.split(':').next()).filter(|t| t.len() == 64) else { continue };
+        let of = (funding.to_string(), c["remote_pubkey"].as_str().unwrap_or("").to_ascii_lowercase());
+        let sweeps = c["resolutions"].as_array().into_iter().flatten().filter_map(|r| r["sweep_txid"].as_str());
+        for t in c["closing_tx_hash"].as_str().into_iter().chain(sweeps).filter(|t| t.len() == 64) {
+            from.insert(t.to_ascii_lowercase(), of.clone());
+        }
+    }
+    utxos.get("utxos").and_then(Value::as_array).into_iter().flatten().filter_map(|u| {
+        // the outpoint as the node's REST gives it (an object), or as one "txid:n" string
+        let o = &u["outpoint"];
+        let (txid, vout) = match o.as_str().and_then(|s| s.split_once(':')) {
+            Some((t, i)) => (t.to_string(), i.parse::<i64>().ok()?),
+            None => (o["txid_str"].as_str()?.to_string(), n(&o["output_index"])),
+        };
+        let (channel, peer) = from.get(&txid.to_ascii_lowercase())?;
+        Some(json!({"channel_txid": channel, "peer": peer, "txid": txid.to_ascii_lowercase(), "vout": vout, "sats": n(&u["amount_sat"]), "confirmations": n(&u["confirmations"])}))
+    }).collect()
 }
 
 /// The channels that are closing, from the node's `GET /v1/channels/pending`: how many, the sats of ours still held in
@@ -142,6 +173,14 @@ impl OpenBackend for LndOpen {
     fn closing(&self) -> Result<Value> {
         Ok(closing_of(&self.rest.get("/v1/channels/pending")?))
     }
+
+    fn returned(&self) -> Result<Vec<Value>> {
+        let closed = self.rest.get("/v1/channels/closed")?;
+        if closed.get("channels").and_then(Value::as_array).is_none_or(|c| c.is_empty()) {
+            return Ok(vec![]);
+        }
+        Ok(returned_of(&closed, &self.rest.get("/v1/utxos?min_confs=1&max_confs=2147483647")?))
+    }
 }
 
 /// What the funding step did, kept beside the signer's other records: the node's addresses it was given,
@@ -235,12 +274,48 @@ impl FundingLog {
     }
 
     /// Note the channel opened from the forwarded deposit `txid`.
-    pub fn set_channel(&self, txid: &str, peer: &str, funding_txid: &str) -> Result<()> {
+    pub fn set_channel(&self, txid: &str, peer: &str, host: &str, funding_txid: &str) -> Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut v = self.read();
         if let Some(f) = v["forwards"].as_array_mut().and_then(|a| a.iter_mut().find(|f| f["txid"].as_str() == Some(txid))) {
-            f["channel"] = json!({"peer": peer, "funding_txid": funding_txid});
+            f["channel"] = json!({"peer": peer, "host": host, "funding_txid": funding_txid});
         }
+        self.write(&v)
+    }
+
+    /// The channels this signer opened, each as `(funding txid, peer, host)`: from the forwarded deposits, and from
+    /// the coins that came back from those ([`Self::reopens`]). A channel noted before hosts were kept takes the
+    /// order's host, where the order names the same peer.
+    pub fn channels(&self) -> Vec<(String, String, String)> {
+        let v = self.read();
+        let s = |x: &Value| x.as_str().unwrap_or("").to_string();
+        let order_host = |peer: &str| Some(&v["order"]).filter(|o| o["peer"].as_str() == Some(peer)).map(|o| s(&o["host"])).unwrap_or_default();
+        let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+        list("forwards").iter().map(|f| &f["channel"]).chain(list("reopens").iter()).filter(|c| c["funding_txid"].is_string()).map(|c| {
+            let (peer, host) = (s(&c["peer"]), s(&c["host"]));
+            let host = if host.is_empty() { order_host(&peer) } else { host };
+            (s(&c["funding_txid"]), peer, host)
+        }).collect()
+    }
+
+    /// The channels opened from coins that came back from a closed channel: `{from, sats, peer, host, funding_txid, ts}`.
+    pub fn reopens(&self) -> Vec<Value> {
+        self.read()["reopens"].as_array().cloned().unwrap_or_default()
+    }
+
+    pub fn add_reopen(&self, entry: Value) -> Result<()> {
+        self.push("reopens", entry)
+    }
+
+    /// When the returned coins were last looked for, and what stood in the way last (`{last_look, last_error}`).
+    pub fn reopen_note(&self) -> Value {
+        self.read()["reopen"].clone()
+    }
+
+    pub fn set_reopen_note(&self, note: Value) -> Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut v = self.read();
+        v["reopen"] = note;
         self.write(&v)
     }
 }
@@ -328,7 +403,7 @@ mod tests {
         log.add_address("bcrt1qa").unwrap();
         log.add_forward("aa", "bcrt1qa", 249_400, 100).unwrap();
         assert!(log.is_node_address("bcrt1qa") && !log.is_node_address("bcrt1qb"));
-        log.set_channel("aa", &format!("02{}", "ab".repeat(32)), "ff").unwrap();
+        log.set_channel("aa", &format!("02{}", "ab".repeat(32)), "h:1", "ff").unwrap();
         let f = FundingLog::open(&dir.path().join(LOG_FILE)).forward("aa").unwrap();
         assert_eq!((f["sats"].as_i64(), f["channel"]["funding_txid"].as_str()), (Some(249_400), Some("ff")), "{f}");
     }
@@ -346,6 +421,21 @@ mod fee_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_coin_from_a_channels_close_or_its_sweep_is_one_that_came_back() {
+        let (f, c, sw, other) = ("a1".repeat(32), "c2".repeat(32), "d3".repeat(32), "e4".repeat(32));
+        let closed = json!({"channels": [
+            {"channel_point": format!("{f}:0"), "closing_tx_hash": c, "remote_pubkey": "02AB", "resolutions": [{"sweep_txid": sw}, {"sweep_txid": ""}]}]});
+        let utxos = json!({"utxos": [
+            {"amount_sat": "240000", "confirmations": "3", "outpoint": {"txid_str": c, "output_index": 1}},
+            {"amount_sat": 5000, "confirmations": 1, "outpoint": format!("{sw}:0")},
+            {"amount_sat": "900000", "confirmations": "9", "outpoint": {"txid_str": other, "output_index": 0}}]});
+        let back = returned_of(&closed, &utxos);
+        assert_eq!(back, vec![json!({"channel_txid": f, "peer": "02ab", "txid": c, "vout": 1, "sats": 240_000, "confirmations": 3}),
+                              json!({"channel_txid": f, "peer": "02ab", "txid": sw, "vout": 0, "sats": 5_000, "confirmations": 1})]);
+        assert!(returned_of(&json!({}), &utxos).is_empty() && returned_of(&closed, &json!({})).is_empty());
+    }
 
     #[test]
     fn an_open_pays_the_two_block_estimate_never_under_the_floor_or_over_the_ceiling() {

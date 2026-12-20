@@ -825,6 +825,11 @@ impl Signer {
                 actions.push(a);
             }
         });
+        self.watch_step("reopen", &mut actions, |actions| {
+            if let Some(a) = self.reopen_step() {
+                actions.push(a);
+            }
+        });
                 self.watch_step("approval_reset", &mut actions, |actions| {
             match self.approval_reset_apply_due() {
                 Ok(true) => actions.push(json!({"approval_reset": "done"})),
@@ -1053,7 +1058,8 @@ impl Signer {
         }).collect();
         let pending = self.ln_open.as_ref().and_then(|n| n.pending().ok()).map(|p| p.len());
         json!({"ok": true, "open_key": self.ln_open.is_some(), "open_key_error": self.ln_open_error, "forwards": forwards, "opening": pending,
-               "closing": self.ln_open.as_ref().and_then(|n| n.closing().ok()), "order": self.funding.order()})
+               "closing": self.ln_open.as_ref().and_then(|n| n.closing().ok()), "order": self.funding.order(),
+               "reopens": self.funding.reopens().into_iter().rev().take(3).collect::<Vec<_>>(), "reopen": self.funding.reopen_note()})
     }
 
     /// `funding_order_set`: the owner's one approval for the first deposit ([`crate::approval::funding_order_message`]).
@@ -1195,6 +1201,79 @@ impl Signer {
         })
     }
 
+    /// [`Self::reopen_step`], for the tests of this crate's `tests/`.
+    #[doc(hidden)]
+    pub fn reopen_step_for_test(&self) -> Option<Value> {
+        self.reopen_step()
+    }
+
+    /// The watcher's part after a channel closed: a coin that came back from a channel this signer opened goes into
+    /// one new private channel to the same peer, at the address the owner signed for when that channel was ordered.
+    /// Nothing else can be spent this way: not a coin from anywhere else, not to another peer. A coin under
+    /// [`REOPEN_MIN_SATS`] is left, and so is everything after [`REOPEN_WEEK_MOST`] reopenings in a week (a peer that
+    /// keeps closing would otherwise cost a fee each time). `Some`: what it did, for the watcher's log.
+    pub(crate) fn reopen_step(&self) -> Option<Value> {
+        let node = self.ln_open.clone()?;
+        let now = self.now() as i64;
+        let note = self.funding.reopen_note();
+        if now - py_int(note.get("last_look")).unwrap_or(0) < REOPEN_LOOK_S {
+            return None;
+        }
+        let channels = self.funding.channels();
+        if channels.is_empty() {
+            return None;
+        }
+        let noted = |err: Option<String>| {
+            let _ = self.funding.set_reopen_note(json!({"last_look": now, "last_error": err}));
+        };
+        let back = match node.returned() {
+            Ok(b) => b,
+            Err(e) => {
+                noted(Some(trunc(&e.msg, 200)));
+                return None;
+            }
+        };
+        let done = self.funding.reopens();
+        let coin = back.iter().find_map(|c| {
+            let from = format!("{}:{}", str_or_empty(c.get("txid")), py_int(c.get("vout")).unwrap_or(-1));
+            let (_, peer, host) = channels.iter().find(|(f, p, h)| c["channel_txid"].as_str() == Some(f.as_str()) && c["peer"].as_str() == Some(p.as_str()) && !h.is_empty())?;
+            (py_int(c.get("sats")).unwrap_or(0) >= REOPEN_MIN_SATS && py_int(c.get("confirmations")).unwrap_or(0) >= 1
+                && !done.iter().any(|d| d["from"].as_str() == Some(from.as_str()))).then(|| (c.clone(), from, peer.clone(), host.clone()))
+        });
+        let Some((coin, from, peer, host)) = coin else {
+            noted(None);
+            return None;
+        };
+        if done.iter().filter(|d| py_int(d.get("ts")).unwrap_or(0) > now - 7 * 86_400).count() >= REOPEN_WEEK_MOST {
+            noted(Some("the connection closed again and again this week: the coins that came back stay on the Lightning node".into()));
+            return None;
+        }
+        let _c = sigaudit::context(Some("watcher"), Some("human:funding_order"));
+        let hosts = crate::ln_open::hosts(&host)?;
+        let _g = self.lock();
+        let mut failed = None;
+        if !hosts.iter().any(|h| node.connect(&peer, h).map_err(|e| failed = Some(e)).is_ok()) {
+            let why = failed.map(|e| trunc(&e.msg, 160)).unwrap_or_default();
+            noted(Some(format!("the other node could not be reached: {why}")));
+            return Some(json!({"reopen": {"waits": why}}));
+        }
+        let rate = crate::ln_open::open_fee_rate(&self.node.call("estimatesmartfee", json!([2])).unwrap_or(Value::Null));
+        let (txid, vout) = (str_or_empty(coin.get("txid")), py_int(coin.get("vout")).unwrap_or(0) as u32);
+        match node.open(&peer, &txid, vout, rate) {
+            Ok(funding_txid) => {
+                let kept = self.funding.add_reopen(json!({"from": from, "sats": coin["sats"], "peer": peer, "host": host, "funding_txid": funding_txid, "ts": now}));
+                noted(kept.err().map(|e| trunc(&e.msg, 200)));
+                self.engine.audit.append(json!({"type": "channel_reopen", "peer": peer, "host": host, "from": from, "sats": coin["sats"], "txid": funding_txid,
+                                                "ts": ts_value(self.now())}));
+                Some(json!({"reopen": {"opened": funding_txid, "from": from, "sats": coin["sats"]}}))
+            }
+            Err(e) => {
+                noted(Some(trunc(&e.msg, 200)));
+                Some(json!({"reopen": {"waits": trunc(&e.msg, 160)}}))
+            }
+        }
+    }
+
     /// `channel_open`: one private channel to `peer` (at `host`), funded with the forwarded deposit `forward_txid`
     /// and nothing else. Needs the human's signature over [`crate::approval::channel_open_message`], used once.
     /// Only a coin this signer forwarded from the deposit address is spent, once it has a confirmation: its
@@ -1262,7 +1341,7 @@ impl Signer {
             Err(e) => return crate::ln::node_said(json!({"ok": false, "retry": true, "reason":
                 "the connection did not open this time. Nothing was opened and your sats are still on your Lightning node: wait a minute and approve again."}), &e),
         };
-        let kept = self.funding.set_channel(&forward, &peer, &funding_txid).err().map(|e| e.msg);
+        let kept = self.funding.set_channel(&forward, &peer, &host, &funding_txid).err().map(|e| e.msg);
         self.engine.audit.append(json!({"type": "channel_open", "peer": peer, "host": host, "from": forward, "sats": rec["sats"], "txid": funding_txid,
                                         "ts": ts_value(self.now())}));
         let mut out = json!({"ok": true, "peer": peer, "reached_at": reached, "funding_txid": funding_txid, "from": forward, "sats": rec["sats"]});
@@ -1467,6 +1546,12 @@ pub const ORDER_SCAN_LATER_S: i64 = 3_600;
 pub const ORDER_RETRY_S: i64 = 30;
 pub const ORDER_RETRY_LATER_S: i64 = 600;
 pub const ORDER_QUICK_TRIES: i64 = 20;
+/// How often the watcher looks for coins that came back from a closed channel.
+pub const REOPEN_LOOK_S: i64 = 600;
+/// The least that is worth a channel of its own.
+pub const REOPEN_MIN_SATS: i64 = 20_000;
+/// The most channels reopened from returned coins in seven days.
+pub const REOPEN_WEEK_MOST: usize = 3;
 
 impl Signer {
     /// Sleep until the next watcher tick; `true` when stopping.

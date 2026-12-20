@@ -3420,9 +3420,11 @@ fn closing_words(count: i64, sats: i64, blocks: i64) -> String {
                else if blocks < 9 { "in an hour or two".to_string() }
                else if blocks < 144 { format!("in about {} hours", (blocks * 10 + 59) / 60) }
                else { format!("in about {} days", (blocks + 143) / 144) };
+    // what came back goes into a new connection with nobody asked, where it is enough for one
+    let next = if sats >= MIN_CHANNEL_SATS { "The app then opens a new connection with them by itself: there is nothing for you to do. Until then you can pay only through the connections you have left." }
+               else { "Until then you can pay only through the connections you have left. <a href=\"./add-money\">Add money</a> opens a new one." };
     format!("<div class=\"flash warn\" id=\"connection-closing\"><span class=\"pill warn\">Closed</span> {} closed. Nothing is lost: \
-        <strong class=\"money\">{} sats</strong> of yours {} coming back to your Lightning node, and can be used again {when}. Until then you can \
-        pay only through the connections you have left. <a href=\"./add-money\">Add money</a> opens a new one.</div>",
+        <strong class=\"money\">{} sats</strong> of yours {} coming back to your Lightning node, {when}. {next}</div>",
         if count == 1 { "One of your connections has".to_string() } else { format!("{count} of your connections have") },
         crate::html::group3(sats.max(0) as u64), if sats == 1 { "is" } else { "are" })
 }
@@ -3435,6 +3437,8 @@ mod closing_words_tests {
         assert!(c.contains("One of your connections has closed") && c.contains("251,210 sats") && c.contains("in about 22 hours") && c.contains("Nothing is lost"), "{c}");
         assert!(super::closing_words(2, 5, 0).contains("2 of your connections have closed") && super::closing_words(2, 5, 0).contains("within about an hour"));
         assert!(super::closing_words(1, 5, 2016).contains("in about 14 days"));
+        assert!(c.contains("opens a new connection with them by itself") && !c.contains("add-money"), "{c}");
+        assert!(super::closing_words(1, 5, 0).contains("add-money"));
     }
 }
 
