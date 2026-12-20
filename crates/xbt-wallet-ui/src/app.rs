@@ -226,7 +226,7 @@ const LIMITS: [(&str, &str, &str); 4] = [
 fn raise_limits_behind(p: &mut Value) {
     let n = |p: &Value, k: &str| p.get(k).and_then(Value::as_i64);
     let (Some(one), Some(day), Some(week), Some(shop)) = (n(p, "max_per_tx_sats"), n(p, "daily_budget_sats"), n(p, "weekly_budget_sats"), n(p, "per_counterparty_daily_sats")) else { return };
-    let mut up = |p: &mut Value, k: &str, least: i64| {
+    let up = |p: &mut Value, k: &str, least: i64| {
         if n(p, k).is_some_and(|cur| cur < least) {
             p[k] = Value::from(least);
         }

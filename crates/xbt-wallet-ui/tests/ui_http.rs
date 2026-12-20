@@ -6614,12 +6614,12 @@ fn raising_a_limit_raises_the_rules_behind_it_and_says_so() {
     }
     assert_eq!((p["ln"]["exposure_cap_sats"].clone(), p["tickets"]["tasks"]["default"]["budget_sats"].clone(), p["tickets"]["tasks"]["hashrate"]["budget_sats"].clone()),
                (json!(1_000_000_000i64), json!(5_000_000), json!(200_000)), "{p}");
-    // lowering a limit lowers nothing behind it
+    // lowering a limit lowers nothing behind it (the node's cap still goes to what a channel can hold: under it, every payment is refused)
     let r = br.act("/limits", "/limits", &[("max_per_tx_sats", "0"), ("cur_max_per_tx_sats", "2000"), ("daily_budget_sats", "4"), ("cur_daily_budget_sats", "20000"),
         ("weekly_budget_sats", "5"), ("cur_weekly_budget_sats", "50000"), ("per_counterparty_daily_sats", "4"), ("cur_per_counterparty_daily_sats", "20000")]);
     let p: Value = serde_json::from_str(&field(&r.body, "text")).unwrap();
     assert_eq!((p["max_per_tx_sats"].clone(), p["human_threshold_sats"].clone(), p["ln"]["exposure_cap_sats"].clone(), p["per_counterparty_cap_sats"].clone()),
-               (json!(1000), json!(1000), json!(1_000_000), json!(50_000)), "{p}");
+               (json!(1000), json!(1000), json!(1_000_000_000i64), json!(50_000)), "{p}");
 }
 
 /// Allowing a shop in the simple view is one sheet: the change to approve (the shop on the list, tied to its node), not the
