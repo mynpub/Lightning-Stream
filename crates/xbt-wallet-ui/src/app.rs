@@ -674,6 +674,7 @@ impl App {
             "/activity" => self.activity_page(&ctx, &req.query),
             "/limits" => self.limits_page(&ctx),
             "/add-money" => self.add_money_page(&ctx, &req.query),
+            "/receive" => self.receive_page(&ctx),
             "/apps" => self.apps_page(&ctx),
             "/approvals" => self.approvals(&ctx),
             "/policy" => match req.query.get("fix").map(String::as_str) {
@@ -1252,6 +1253,7 @@ impl App {
             "/seed-written" => self.seed_written_post(ctx, f),
             "/favorite" => self.favorite_post(ctx, f),
             "/limits" => self.limits_post(ctx, f),
+            "/receive" => self.receive_post(ctx, f),
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "forward_txid": g("forward_txid"), "expiry": i("expiry"), "signature": sig()})),
                                     &|_| "Your connection is opening. It is ready to pay through within about an hour (a few confirmations); nothing more to do.".into()),
@@ -1518,8 +1520,10 @@ impl App {
         if self.simple() {
             b.push_str("<p class=\"small\">This is what you can spend in shops right now, within your <a href=\"./limits\">limits</a>.</p></div></section>");
             b.push_str(&self.favorites_html(&self.services().unwrap_or_default()));
-            b.push_str("<p class=\"status-line\"><a class=\"button-link primary\" href=\"./browse\">Browse shops</a> · <a href=\"./add-money\">Add money</a> · \
-                        <a href=\"./activity\">What you paid: Activity</a></p>");
+            // a box that sells can ask to be paid a plain amount
+            let paid = if self.can_receive() { " · <a href=\"./receive\">Get paid</a>" } else { "" };
+            b.push_str(&format!("<p class=\"status-line\"><a class=\"button-link primary\" href=\"./browse\">Browse shops</a> · <a href=\"./add-money\">Add money</a>{paid} · \
+                        <a href=\"./activity\">What you paid: Activity</a></p>"));
             return self.page("Wallet", ctx, b);
         }
         b.push_str("<p class=\"small\">Credit left with shops is on <a href=\"./services\">Sellers</a> and on each shop's service page \
@@ -1558,7 +1562,9 @@ impl App {
 
     /// `GET /activity`: what was paid, reserved and refused, newest first. The Wallet page's list, on a page of its own.
     fn activity_page(&self, ctx: &Ctx, query: &HashMap<String, String>) -> Resp {
-        let b = format!("<p class=\"lead\">Every payment the app made or refused, newest first.</p>{}", self.activity_html(query, "./activity"));
+        // what arrived is not in the wallet's own records (those are of what it paid): read from the node, where the box sells
+        let b = format!("{}<p class=\"lead\">Every payment the app made or refused, newest first.</p>{}", crate::receive::received_html(&self.received(), 10),
+                        self.activity_html(query, "./activity"));
         self.page("Activity", ctx, b)
     }
 
@@ -2336,6 +2342,11 @@ impl App {
         let mut hidden = vec![("text", text.clone()), ("prev_sha256", prev.clone()), ("expiry", exp.to_string())];
         if let Some(to) = back {
             hidden.push(("back", to.to_string()));
+        }
+        // nothing changed and nothing to confirm: nothing to sign
+        if diff.is_empty() && !visible.contains("id=\"real-money\"") {
+            b.push_str(&format!("<p><a class=\"button-link\" href=\"{}\">Back</a></p>", back.unwrap_or("./policy")));
+            return self.page("Spending rules", ctx, b);
         }
         b.push_str(&self.signed_form(ctx, "./policy-apply", "policy", &self.human_pub(), &hidden, &visible,
                                      "Sign and apply", Ext::Bytes(msg::policy(&prev, exp, &text))));
@@ -3358,6 +3369,11 @@ fn change_words(k: &str, old: Option<&Value>, new: Option<&Value>) -> (String, V
         ("ln" | "tickets", _) => {
             leaf_changes("", old, new, &mut details);
             details.retain(|d| !d.starts_with("enabled:"));
+            for d in &mut details {
+                if let Some(rest) = d.strip_prefix("exposure_cap_sats:") {
+                    *d = format!("Most your Lightning node may hold:{rest}");
+                }
+            }
             // the stream tickets' budget by its field's label
             if k == "tickets" {
                 let label = TICKETS_BUDGET_LABEL.split(" (sats)").next().unwrap_or(TICKETS_BUDGET_LABEL);
@@ -3375,7 +3391,8 @@ fn change_words(k: &str, old: Option<&Value>, new: Option<&Value>) -> (String, V
                 }
             }
             match old {
-                Some(_) if on(old) == on(new) => format!("{name}: {}", word(on(new))),
+                // on before and after: what follows is the change, not this
+                Some(_) if on(old) == on(new) => format!("{name} (still {})", word(on(new))),
                 Some(_) => format!("{name}: {} (was {})", word(on(new)), word(on(old))),
                 None => format!("{name}: {}", word(on(new))),
             }
@@ -3777,7 +3794,7 @@ mod change_tests {
         assert_eq!(d, vec!["adds evil".to_string(), "removes c".to_string()]);
         // Lightning turned on with its exposure cap in the same change
         let (head, d) = change_words("ln", Some(&json!({"enabled": false})), Some(&json!({"enabled": true, "exposure_cap_sats": 100_000})));
-        assert_eq!((head.as_str(), d), ("Paying over Lightning: on (was off)", vec!["exposure_cap_sats: 100,000 sats".to_string()]));
+        assert_eq!((head.as_str(), d), ("Paying over Lightning: on (was off)", vec!["Most your Lightning node may hold: 100,000 sats".to_string()]));
         // a ticket cap, deep in its section
         let (_, d) = change_words("tickets", Some(&json!({"enabled": true, "seller_max_locked_sats": 2_000, "tasks": {"film": {"budget_sats": 10_000}}})),
                                   Some(&json!({"enabled": true, "seller_max_locked_sats": 9_000, "tasks": {"film": {"budget_sats": 50_000}}})));

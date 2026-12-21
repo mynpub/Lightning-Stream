@@ -101,6 +101,27 @@ class LeaseTests(unittest.TestCase):
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         self.assertEqual(self.refused(HOST), "already")
 
+    def test_a_node_may_hold_as_many_leases_as_the_owner_set_each_counted_at_its_own_size(self):
+        self.leases.per_host = 2
+        h = self.leases.quote(HOST)["payment_hash"]
+        self.lnd.invoices[h] = "ACCEPTED"
+        self.leases.step()
+        # the size changed since: the first stays what it was sold as, the second is the new size
+        self.leases.size, self.leases.fee, self.leases.total = 2_000_000, 20_000, 2_500_000
+        q = self.leases.quote(HOST)
+        self.assertEqual((q["size_sats"], q["fee_sats"]), (2_000_000, 20_000))
+        self.lnd.invoices[q["payment_hash"]] = "ACCEPTED"
+        self.leases.step()
+        self.assertEqual(self.lnd.opened, [(HOST, 500_000), (HOST, 2_000_000)])
+        self.assertEqual(self.refused(HOST), "already")
+        # the total counts 500,000 + 2,000,000, not two of the new size
+        self.leases.per_host = 3
+        self.assertEqual(self.refused(HOST), "cap")
+        self.leases.total = 4_500_000
+        self.assertEqual(self.refused(HOST), "cap_day")
+        self.t[0] += 86_400
+        self.assertIn("invoice", self.leases.quote(HOST))
+
     def test_an_open_that_fails_cancels_the_held_payment(self):
         h = self.leases.quote(HOST)["payment_hash"]
         self.lnd.invoices[h] = "ACCEPTED"

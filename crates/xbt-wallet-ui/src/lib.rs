@@ -27,6 +27,7 @@ pub mod own_shop;
 pub mod pay_feedback;
 pub mod msg;
 pub mod nostr;
+pub mod receive;
 pub mod relay;
 pub mod relaynet;
 pub mod server;

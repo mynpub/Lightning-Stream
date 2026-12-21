@@ -19,7 +19,7 @@ channel is opened; only when lnd has accepted the open is the payment settled. I
 was reached meanwhile, the payment is cancelled and the host pays nothing. An unpaid quote is cancelled
 when it expires.
 
-Caps (the owner's): TOTAL_SATS of leased channels open at once, PER_DAY new leases a UTC day, one per
+Caps (the owner's): TOTAL_SATS of leased channels open at once, PER_DAY new leases a UTC day, PER_HOST (one, unless set) per
 host. A host must already have a channel to this node, so a lease cannot be bought for a stranger's node.
 
 Serve it on loopback and put it behind the shop's gateway as a free route (`/lease/`): nothing is charged
@@ -232,8 +232,9 @@ def funding_proof(chain, txid, split_height, most=PROOF_MOST):
 class Leases:
     """The quotes and leases, kept in one file; every change is written before it is relied on."""
 
-    def __init__(self, lnd, path, size, fee, total, per_day, now=time.time, chain=None, split_height=961_640):
+    def __init__(self, lnd, path, size, fee, total, per_day, now=time.time, chain=None, split_height=961_640, per_host=1):
         self.lnd, self.path, self.size, self.fee, self.total, self.per_day, self.now = lnd, path, size, fee, total, per_day, now
+        self.per_host = max(1, int(per_host))
         self.chain, self.split_height, self.proofs = chain, split_height, {}
         self.lock = threading.Lock()
         self.rows = []
@@ -260,9 +261,11 @@ class Leases:
         """Raises `Refused` when a lease to `node` would pass a cap; counts quotes being opened too."""
         opening = [r for r in self.rows if r["state"] == "opening"]
         held = self.open_leases() + opening
-        if any(r["node"] == node for r in held):
-            raise Refused(409, "already", "this node already has a lease from here")
-        if (len(held) + 1) * self.size > self.total:
+        if sum(1 for r in held if r["node"] == node) >= self.per_host:
+            raise Refused(409, "already", "this node already has a lease from here" if self.per_host == 1 else
+                          "this node already has %d leases from here, the most one node may hold" % self.per_host)
+        # each lease at the size it was sold at (one sold before sizes were kept: the first size, 500,000)
+        if sum(r.get("size_sats", 500_000) for r in held) + self.size > self.total:
             raise Refused(429, "cap", "no room for another lease now")
         today = self.day(self.now())
         if sum(1 for r in self.rows if r["state"] in ("open", "opening") and self.day(r.get("opened", r["ts"])) == today) >= self.per_day:
@@ -294,7 +297,7 @@ class Leases:
             payment_hash = hashlib.sha256(bytes.fromhex(preimage)).hexdigest()
             invoice = self.lnd.add_hold_invoice(payment_hash, self.fee, MEMO, QUOTE_S)
             row = {"node": node, "payment_hash": payment_hash, "preimage": preimage, "invoice": invoice, "state": "waiting", "ts": int(now),
-                   "expires": int(now) + QUOTE_S}
+                   "expires": int(now) + QUOTE_S, "size_sats": self.size, "fee_sats": self.fee}
             self.rows.append(row)
             self.save()
             return {"invoice": invoice, "payment_hash": payment_hash, "fee_sats": self.fee, "size_sats": self.size, "expires": row["expires"]}
@@ -389,7 +392,7 @@ class Leases:
         r.update(state="opening", opened=int(self.now()))
         self.save()
         try:
-            r["channel_point"] = self.lnd.open_channel(r["node"], self.size)
+            r["channel_point"] = self.lnd.open_channel(r["node"], r.get("size_sats", self.size))
         except RuntimeError as e:
             r["state"] = "waiting"
             return self.cancel(r, f"the channel could not be opened: {e}")
@@ -476,12 +479,13 @@ def main():
     ap.add_argument("--fee-sats", type=int, default=5_000)
     ap.add_argument("--total-sats", type=int, default=5_000_000)
     ap.add_argument("--per-day", type=int, default=2)
+    ap.add_argument("--per-host", type=int, default=1, help="the most leases one node may hold at once")
     ap.add_argument("--node-url", help="the seller's chain node (JSON-RPC, txindex=1): with it, a buyer is handed the funding's proof")
     ap.add_argument("--node-auth", help="a file holding that node's user:password")
     ap.add_argument("--split-height", type=int, default=961_640)
     a = ap.parse_args()
     chain = Chain(a.node_url, a.node_auth) if a.node_url and a.node_auth else None
-    leases = Leases(Lnd(a.lnd, a.macaroon, a.tls_cert), a.state, a.size_sats, a.fee_sats, a.total_sats, a.per_day, chain=chain, split_height=a.split_height)
+    leases = Leases(Lnd(a.lnd, a.macaroon, a.tls_cert), a.state, a.size_sats, a.fee_sats, a.total_sats, a.per_day, chain=chain, split_height=a.split_height, per_host=a.per_host)
     host, port = a.listen.rsplit(":", 1)
     srv = ThreadingHTTPServer((host, int(port)), handler_for(leases))
 
