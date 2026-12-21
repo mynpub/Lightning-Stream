@@ -674,6 +674,7 @@ impl App {
             "/activity" => self.activity_page(&ctx, &req.query),
             "/limits" => self.limits_page(&ctx),
             "/add-money" => self.add_money_page(&ctx, &req.query),
+            "/receive" => self.receive_page(&ctx),
             "/apps" => self.apps_page(&ctx),
             "/approvals" => self.approvals(&ctx),
             "/policy" => match req.query.get("fix").map(String::as_str) {
@@ -1252,6 +1253,7 @@ impl App {
             "/seed-written" => self.seed_written_post(ctx, f),
             "/favorite" => self.favorite_post(ctx, f),
             "/limits" => self.limits_post(ctx, f),
+            "/receive" => self.receive_post(ctx, f),
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "forward_txid": g("forward_txid"), "expiry": i("expiry"), "signature": sig()})),
                                     &|_| "Your connection is opening. It is ready to pay through within about an hour (a few confirmations); nothing more to do.".into()),
@@ -1518,8 +1520,10 @@ impl App {
         if self.simple() {
             b.push_str("<p class=\"small\">This is what you can spend in shops right now, within your <a href=\"./limits\">limits</a>.</p></div></section>");
             b.push_str(&self.favorites_html(&self.services().unwrap_or_default()));
-            b.push_str("<p class=\"status-line\"><a class=\"button-link primary\" href=\"./browse\">Browse shops</a> · <a href=\"./add-money\">Add money</a> · \
-                        <a href=\"./activity\">What you paid: Activity</a></p>");
+            // a box that sells can ask to be paid a plain amount
+            let paid = if self.can_receive() { " · <a href=\"./receive\">Get paid</a>" } else { "" };
+            b.push_str(&format!("<p class=\"status-line\"><a class=\"button-link primary\" href=\"./browse\">Browse shops</a> · <a href=\"./add-money\">Add money</a>{paid} · \
+                        <a href=\"./activity\">What you paid: Activity</a></p>"));
             return self.page("Wallet", ctx, b);
         }
         b.push_str("<p class=\"small\">Credit left with shops is on <a href=\"./services\">Sellers</a> and on each shop's service page \
@@ -1558,7 +1562,9 @@ impl App {
 
     /// `GET /activity`: what was paid, reserved and refused, newest first. The Wallet page's list, on a page of its own.
     fn activity_page(&self, ctx: &Ctx, query: &HashMap<String, String>) -> Resp {
-        let b = format!("<p class=\"lead\">Every payment the app made or refused, newest first.</p>{}", self.activity_html(query, "./activity"));
+        // what arrived is not in the wallet's own records (those are of what it paid): read from the node, where the box sells
+        let b = format!("{}<p class=\"lead\">Every payment the app made or refused, newest first.</p>{}", crate::receive::received_html(&self.received(), 10),
+                        self.activity_html(query, "./activity"));
         self.page("Activity", ctx, b)
     }
 
