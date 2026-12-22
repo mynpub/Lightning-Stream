@@ -127,11 +127,13 @@ It shows the terms, the downloads and what it will run, and asks first. Then it:
 
 **An invite is the operator's word, and it cannot choose what runs on your machine.** The build must be
 one this tool pins, whatever hash the invite names; a build you trust by hand takes `--allow-build SHA256`.
-It pins one, `stream-0.78.0-2`: see "Running the split".
+It pins Mesh-LLM's own release `v0.81.0`, and our earlier `stream-0.78.0-2` for invites already made with it:
+see "Running the split".
 The invite picks no flags of the command line. The model is data, read by llama.cpp under your user, so
 you may want to run this as a user of its own.
 
-**The build sends no usage reports:** it has no analytics key in it. `mesh-llm analytics status` says so.
+**No usage reports are sent.** Mesh-LLM's own releases report anonymous usage unless told not to, and `lend`
+starts yours with that turned off (`MESH_LLM_ANALYTICS=0` and `DO_NOT_TRACK=1`).
 `lend` also has it not ask after new versions: `mesh-llm update` would replace this build with another.
 And it turns speculative decoding off in that Mesh-LLM's settings: see below for why.
 
@@ -191,10 +193,14 @@ stream-compute-check invite --config payout.json --name "Your name" --out invite
 stream-compute-check lender-add --config payout.json --card lendcard1... --lock lock.json
 ```
 
-The build this tool pins is `stream-0.78.0-2` (CPU, Linux x86_64), published with its source commit and
-checksum at https://github.com/AwokenLazarus/mesh-llm/releases/tag/stream-0.78.0-2. Run it yourself, and
-name its asset in the invite: `--build-file` the archive you downloaded, `--build-url` its download link. It is
-Mesh-LLM's `main` plus three changes not yet merged upstream; its release notes say which.
+The build to use is Mesh-LLM's own release `v0.81.0` for Linux x86_64, run on the CPU:
+https://github.com/Mesh-LLM/mesh-llm/releases/download/v0.81.0/mesh-llm-v0.81.0-x86_64-unknown-linux-gnu.tar.gz
+(sha256 `f6fab93db43efab0c9cead1928cfd6c0c97af47b57764cfe0fa872112c525eb2`). Run it yourself, and name it in the
+invite: `--build-file` the archive you downloaded, `--build-url` that link.
+
+**Turn off usage reports on your own node.** You start it yourself, so `lend` cannot do it for you: run
+`MESH_LLM_ANALYTICS=0 mesh-llm analytics disable` once, before anything else, under the same home directory. `mesh-llm analytics
+status` should then say `off`.
 
 The invite holds your mesh's join token, so give it only to those you invite. It takes its terms from your
 payout config and your gateway's prices, and it is what lenders hold you to. Run your own Mesh-LLM node with

@@ -31,14 +31,18 @@ use sha2::{Digest, Sha256};
 
 use crate::meter::Work;
 
-/// A build of Mesh-LLM this tool will run, by the hash of its bundle: one published on our fork of
-/// Mesh-LLM with the commit it was built from, usage reporting absent from the build.
+/// A build of Mesh-LLM this tool will run, by the hash of its bundle, with the commit it was built from.
+/// Mesh-LLM's own releases can report usage: `lend` starts every build with that turned off.
 pub struct PinnedBuild {
     pub sha256: &'static str,
     pub commit: &'static str,
 }
 
 pub const PINNED_BUILDS: &[PinnedBuild] = &[
+    // Mesh-LLM's own release v0.81.0, CPU, Linux x86_64: the first with all three changes the build below carried.
+    // A stage that restarts still waits out REJOIN_WAIT_S: its pull request 3485 was merged after this release
+    PinnedBuild { sha256: "f6fab93db43efab0c9cead1928cfd6c0c97af47b57764cfe0fa872112c525eb2", commit: "ad237997506ee31297749f656483ab0c14fd093f" },
+    // for invites made before v0.81.0, whose lenders have this build already: it can no longer be downloaded
     // stream-0.78.0-2: Mesh-LLM main 668285a5b, its pull requests 2901 and 2902, and the count of speculative work
     // a lender reads (build 1 does not report it, so a lender can't tell that the split drafted), CPU, Linux x86_64
     PinnedBuild { sha256: "9d69fb836ae88d042d53ad03606be32253b9f15b5d598f7f23b684794adafd39", commit: "65999ac51f561237c7abd1708055144b70f647ab" },
