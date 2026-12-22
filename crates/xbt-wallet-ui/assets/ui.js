@@ -717,6 +717,8 @@
   // Expiry countdowns.
   // Your files (Sell): the files chosen are sent in pieces, one after another, so that a film of any size fits
   // through and a piece that fails is said at once. The page is loaded again when all are in.
+  // (in a function of its own: its names are common ones, and this file's own `add` and `say` must stay what they are)
+  (function () {
   var add = $("#files-add"), pick = $("#files-pick");
   if (add && pick && root.fetch) {
     var say = function (t) { var p = $("#files-progress"); if (p) p.textContent = t; };
@@ -742,6 +744,7 @@
         .catch(function (e) { pick.disabled = false; say("Not added: " + e.message); });
     });
   }
+  })();
 
   var cds = $$("[data-expires]");
   if (cds.length) {
