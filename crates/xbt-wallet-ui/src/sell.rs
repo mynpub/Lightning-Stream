@@ -1420,6 +1420,11 @@ impl App {
     // --- the page --------------------------------------------------------------------------------
 
     pub(crate) fn sell_page(&self, ctx: &Ctx, q: &HashMap<String, String>) -> Resp {
+        // `?kind=`: the kind of service picked on the simple view's chooser, shown as that kind's own short form
+        if let Some(k) = q.get("kind").filter(|k| q.get("edit").is_none() && Kind::parse(k).is_some()) {
+            let picked = HashMap::from([("action".to_string(), "service".to_string()), ("kind".to_string(), k.clone())]);
+            return self.sell_html(ctx, None, Some((&picked, String::new())));
+        }
         self.sell_html(ctx, q.get("edit").map(String::as_str), None)
     }
 
@@ -1432,7 +1437,8 @@ impl App {
         let csrf = App::csrf_input(ctx);
         let mut b = format!("<section class=\"status {}\" aria-live=\"polite\"><p class=\"status-head\">{}</p>{}</section>",
                             status.class, esc(&status.headline), if status.next.is_empty() { String::new() } else { format!("<p>{}</p>", esc(&status.next)) });
-        if let Some((_, e)) = &sent {
+        // (nothing to say where the form is only shown for a kind picked: no error came with it)
+        if let Some((_, e)) = sent.as_ref().filter(|(_, e)| !e.is_empty()) {
             b.push_str(&App::error_box(e));
         }
 
@@ -1659,6 +1665,55 @@ impl App {
         let units: String = [Unit::Mib, Unit::Gb, Unit::Request, Unit::Second, Unit::Tokens].iter()
             .map(|u| format!("<option value=\"{}\"{}>{}</option>", u.id(), if *u == unit { " selected" } else { "" }, u.words())).collect();
         let titles = editing.map(|o| o.titles.iter().map(|(t, u)| format!("{t} | {u}")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        // the simple view, adding: first what to sell, then only that kind's few fields, with a usual price filled in
+        let slim = self.simple() && editing.is_none();
+        if slim {
+            let picked = from_form.is_some_and(|f| f.contains_key("kind")) && matches!(kind, Kind::Files | Kind::Media | Kind::Ai);
+            let tiles: String = [(Kind::Files, "Share files", "Films, music, documents: buyers download them or play them, and pay for what they take."),
+                                 (Kind::Media, "Share my media server", "Your Jellyfin or Plex, as a streaming service for buyers."),
+                                 (Kind::Ai, "Sell an AI model", "A model running on this box or your network, paid by the answer.")].iter().map(|(k, title, what)|
+                format!("<a class=\"choice\" href=\"./sell?kind={}#service-form\"{}><span><strong>{title}</strong><small>{what}</small></span></a>",
+                        k.id(), if picked && *k == kind { " aria-current=\"true\"" } else { "" })).collect::<String>()
+                + if self.cfg.hash.hasher.is_some() {
+                    "<a class=\"choice\" href=\"./sell-hashrate\"><span><strong>Rent out my miners</strong><small>Hashrate, by the piece of work.</small></span></a>"
+                } else { "" };
+            b.push_str(&format!("<section class=\"card primary\" id=\"service-form\"><h2>{}</h2><div class=\"choices\">{tiles}</div>",
+                                if picked { "Add a service" } else { "What do you want to sell?" }));
+            if picked {
+                let address = if kind == Kind::Files { String::new() } else {
+                    format!("<label>{} <input name=\"address\" value=\"{}\" pattern=\"http://[^ ?#@]+\" inputmode=\"url\" class=\"mono\" list=\"found-services\" \
+                        required placeholder=\"{}\"></label>{}",
+                        if kind == Kind::Media { "Where your media server is: its address on your network" } else { "Where the model answers: its address on your network" },
+                        esc(&fv("address", String::new())), kind.example(), {
+                            // what the box found; with nothing found, an example of this kind (not another platform's, or another kind's)
+                            let found = self.found_services();
+                            if found.is_empty() {
+                                format!("<p class=\"hint\">The address you open it at from another device at home, up to the port: for example <code>{}</code>.</p>",
+                                        if kind == Kind::Media { "http://192.168.1.20:8096" } else { "http://192.168.1.20:11434" })
+                            } else { found_html(&found) }
+                        })
+                };
+                let hidden = match kind {
+                    Kind::Media => format!("<input type=\"hidden\" name=\"app_live\" value=\"1\"><input type=\"hidden\" name=\"app_free\" value=\"{}\">", esc(DEFAULT_FREE_PATHS)),
+                    _ => String::new(),
+                };
+                let ai_in = if kind != Kind::Ai { String::new() } else {
+                    format!("<details><summary>Also charge for the question</summary><label>Sats per 1,000 tokens of the question <small>(empty: free, the usual)</small>\
+                        <input name=\"input_price\" value=\"{}\" inputmode=\"decimal\"></label></details>", esc(&fv("input_price", String::new())))
+                };
+                b.push_str(&format!("<form method=\"post\" action=\"./sell\">{csrf}<input type=\"hidden\" name=\"action\" value=\"service\">\
+                    <input type=\"hidden\" name=\"id\" value=\"\"><input type=\"hidden\" name=\"kind\" value=\"{}\"><input type=\"hidden\" name=\"strip\" value=\"1\">{hidden}\
+                    {}{address}{}\
+                    <div class=\"price-row\"><label>Price in sats<input name=\"price\" value=\"{}\" required inputmode=\"decimal\" pattern=\"[0-9][0-9,]*(\\.[0-9]{{1,3}})?|\\.[0-9]{{1,3}}\" \
+                    title=\"A number of sats, like 20 or 0.5\"></label><label>for each<select name=\"unit\">{units}</select></label></div>\
+                    <p class=\"hint\">A usual price is filled in. You can change it now or at any time.</p>{ai_in}\
+                    <label>Name, as buyers see it <small>(optional)</small><input name=\"name\" value=\"{}\" maxlength=\"120\" placeholder=\"{}\"></label>\
+                    <div class=\"row\"><button{}>Add and start selling</button></div></form>",
+                    kind.id(), if kind == Kind::Files { files_where.as_str() } else { "" }, if kind == Kind::Media { accounts_html.as_str() } else { "" },
+                    esc(&fv("price", sug_price.to_string())), esc(&fv("name", String::new())), kind.words(), if keys { "" } else { " class=\"secondary\"" }));
+            }
+            b.push_str("</section>");
+        } else {
         b.push_str(&format!("<section class=\"card primary\" id=\"service-form\"><h2>{}</h2><form method=\"post\" action=\"./sell\">{csrf}\
             <input type=\"hidden\" name=\"action\" value=\"service\"><input type=\"hidden\" name=\"id\" value=\"{}\">\
             <fieldset class=\"choices\"><legend>What is it?</legend>{kinds}</fieldset>\
@@ -1730,6 +1785,7 @@ impl App {
             capacity_html,
             if keys { "" } else { " class=\"secondary\"" }, if editing.is_some() { "Save changes" } else { "Add and start selling" },
             if editing.is_some() { "<a href=\"./sell\">Cancel</a>" } else { "" }));
+        }
 
         // advanced
         let (ms, spa, mh) = shop.caps.unwrap_or(if main { (MAINNET_CAPS.0.into(), MAINNET_CAPS.1.into(), MAINNET_CAPS.2.into()) }

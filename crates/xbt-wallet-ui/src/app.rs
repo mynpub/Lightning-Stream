@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::auth::Auth;
 use crate::config::{Config, Role};
-use crate::html::{esc, escv, int, json_block, kv, page, sats, short, txt, utc, Nav, Section, GATEWAY_BRAND, GATEWAY_SECTIONS, SIMPLE_SECTIONS, STREAM_BRAND, STREAM_SECTIONS,
+use crate::html::{esc, escv, int, json_block, kv, page, sats, short, txt, utc, Nav, Section, GATEWAY_BRAND, GATEWAY_SECTIONS, SIMPLE_SECTIONS, SIMPLE_SECTIONS_SELL, STREAM_BRAND, STREAM_SECTIONS,
                   STREAM_SECTIONS_HASH, WALLET_BRAND, WALLET_SECTIONS, WALLET_SECTIONS_HASH};
 use crate::link::SignerLink;
 use crate::server::{strip_base, Req, Resp};
@@ -728,9 +728,10 @@ impl App {
             Role::Gateway => (&GATEWAY_SECTIONS, GATEWAY_BRAND),
         };
         let pending = if logged_in && self.cfg.role == Role::Wallet { self.pending_count() } else { 0 };
-        // the owner's choice of view: the simple one has four entries, whatever the box can also do
+        // the owner's choice of view: the simple one has four entries, and Sell where the box can sell
         let advanced = (logged_in && self.cfg.role == Role::Wallet).then(|| self.prefs().advanced);
-        let sections = if advanced == Some(false) { &SIMPLE_SECTIONS } else { sections };
+        let simple: &'static [&'static Section] = if self.cfg.sell { &SIMPLE_SECTIONS_SELL } else { &SIMPLE_SECTIONS };
+        let sections = if advanced == Some(false) { simple } else { sections };
         Nav { active, csrf, pending, logged_in, sections, brand, advanced }
     }
 
