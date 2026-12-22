@@ -60,6 +60,79 @@ pub fn list(dir: &Path) -> Vec<(String, u64)> {
     out
 }
 
+/// The most one piece of an upload carries ([`upload_piece`]): the page sends a file in pieces this size or smaller.
+pub const PIECE_MOST: usize = 4 << 20;
+/// An upload stops while the disk has less than this free: the box's nodes live on the same disk.
+pub const KEEP_FREE: u64 = 5 << 30;
+
+/// A file's name as the owner's device gave it, when it can be one file in the folder: no folder parts, nothing hidden,
+/// no control characters, at most 180 bytes.
+pub fn upload_name(name: &str) -> Option<String> {
+    let n = name.trim();
+    (!n.is_empty() && n.len() <= 180 && !n.starts_with('.') && !n.contains(['/', '\\', '\0']) && !n.chars().any(char::is_control) && n != "..").then(|| n.to_string())
+}
+
+/// Where a file's pieces are kept until the last one: a hidden name, so it is neither listed nor served half-arrived.
+fn part_of(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.part"))
+}
+
+/// The bytes free on the disk `dir` is on; `None` where that cannot be asked.
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c` is a NUL-terminated path and `st` is room for one `statvfs`, which the call fills when it returns 0
+    let st = unsafe {
+        if libc::statvfs(c.as_ptr(), st.as_mut_ptr()) != 0 {
+            return None;
+        }
+        st.assume_init()
+    };
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// One piece of a file the owner adds to the folder: `bytes` at `offset` of the file `name`. Pieces come in order
+/// (`offset` is how much has arrived; 0 starts the file again), and the `last` one puts the file in place under its
+/// name, replacing one of that name. `Ok`: how much of the file has arrived. `Err`: why not, and how much has.
+pub fn upload_piece(dir: &Path, name: &str, offset: u64, bytes: &[u8], last: bool, keep_free: u64) -> Result<u64, (String, u64)> {
+    use std::io::Write;
+    let Some(name) = upload_name(name) else { return Err(("That file's name cannot be used here: rename it and try again.".into(), 0)) };
+    if bytes.len() > PIECE_MOST {
+        return Err(("That piece is too large.".into(), 0));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| (format!("The folder cannot be made: {e}"), 0))?;
+    let part = part_of(dir, &name);
+    let have = if offset == 0 { 0 } else { std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) };
+    if offset != have {
+        return Err(("The upload fell out of step: it carries on from what has arrived.".into(), have));
+    }
+    if free_bytes(dir).is_some_and(|f| f < keep_free.saturating_add(bytes.len() as u64)) {
+        return Err(("This box's disk is nearly full: the file was not added. Remove a file first.".into(), have));
+    }
+    if offset == 0 && list(dir).len() >= MAX_FILES && !dir.join(&name).exists() {
+        return Err((format!("The folder holds {MAX_FILES} files, the most a shop lists: remove one first."), 0));
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).append(offset != 0).truncate(offset == 0).open(&part)
+        .map_err(|e| (format!("The file cannot be written: {e}"), have))?;
+    f.write_all(bytes).and_then(|_| f.sync_data()).map_err(|e| (format!("The file cannot be written: {e}"), have))?;
+    let now = have + bytes.len() as u64;
+    if last {
+        std::fs::rename(&part, dir.join(&name)).map_err(|e| (format!("The file cannot be put in place: {e}"), now))?;
+    }
+    Ok(now)
+}
+
+/// Remove one file the owner added (or an upload that never finished), by its name in the folder's top level.
+pub fn remove_file(dir: &Path, name: &str) -> Result<(), String> {
+    let name = upload_name(name).ok_or("That is not a file in the folder.")?;
+    let _ = std::fs::remove_file(part_of(dir, &name));
+    match std::fs::symlink_metadata(dir.join(&name)) {
+        Ok(m) if m.is_file() => std::fs::remove_file(dir.join(&name)).map_err(|e| format!("The file cannot be removed: {e}")),
+        _ => Err("That file is gone already.".into()),
+    }
+}
+
 /// `path` relative to `base` with `/`, when it is under `base` once links are followed.
 fn inside(base: &Path, path: &Path) -> Option<String> {
     let (b, p) = (std::fs::canonicalize(base).ok()?, std::fs::canonicalize(path).ok()?);
@@ -344,6 +417,29 @@ pub fn key(secrets: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file arrives in pieces, in order, hidden until the last one; a piece out of step is refused with how much
+    /// has arrived, a name with a folder in it or a hidden one is refused, and a full disk takes nothing.
+    #[test]
+    fn a_file_added_in_pieces_is_listed_only_once_it_is_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("files");
+        assert_eq!(upload_piece(&dir, "film.mkv", 0, b"abc", false, 0), Ok(3));
+        assert!(list(&dir).is_empty(), "not listed while it arrives");
+        assert_eq!(upload_piece(&dir, "film.mkv", 9, b"zz", false, 0).unwrap_err().1, 3, "out of step: carries on from 3");
+        assert_eq!(upload_piece(&dir, "film.mkv", 3, b"def", true, 0), Ok(6));
+        assert_eq!((list(&dir), std::fs::read(dir.join("film.mkv")).unwrap()), (vec![("film.mkv".to_string(), 6)], b"abcdef".to_vec()));
+        // again from 0: the file of that name is replaced
+        assert_eq!(upload_piece(&dir, "film.mkv", 0, b"new", true, 0), Ok(3));
+        assert_eq!(std::fs::read(dir.join("film.mkv")).unwrap(), b"new");
+        for bad in ["", ".hidden", "a/b", "..", "a\\b", "x\ny"] {
+            assert!(upload_piece(&dir, bad, 0, b"x", true, 0).is_err() && upload_name(bad).is_none(), "{bad:?}");
+        }
+        assert!(upload_piece(&dir, "big.bin", 0, b"x", true, u64::MAX).unwrap_err().0.contains("nearly full"));
+        assert!(free_bytes(&dir).is_some_and(|f| f > 0));
+        assert_eq!(remove_file(&dir, "film.mkv"), Ok(()));
+        assert!(list(&dir).is_empty() && remove_file(&dir, "film.mkv").is_err() && remove_file(&dir, "../x").is_err());
+    }
 
     #[test]
     fn only_regular_visible_files_under_the_folder_are_listed_and_served() {

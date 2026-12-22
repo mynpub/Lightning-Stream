@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::auth::Auth;
 use crate::config::{Config, Role};
-use crate::html::{esc, escv, int, json_block, kv, page, sats, short, txt, utc, Nav, Section, GATEWAY_BRAND, GATEWAY_SECTIONS, SIMPLE_SECTIONS, STREAM_BRAND, STREAM_SECTIONS,
+use crate::html::{esc, escv, int, json_block, kv, page, sats, short, txt, utc, Nav, Section, GATEWAY_BRAND, GATEWAY_SECTIONS, SIMPLE_SECTIONS, SIMPLE_SECTIONS_SELL, STREAM_BRAND, STREAM_SECTIONS,
                   STREAM_SECTIONS_HASH, WALLET_BRAND, WALLET_SECTIONS, WALLET_SECTIONS_HASH};
 use crate::link::SignerLink;
 use crate::server::{strip_base, Req, Resp};
@@ -197,6 +197,8 @@ pub const GENESIS_ONION: &str = "ywcqvtf3jcntadpjky46z7hwz3jx5jz43qa6m4qtqtczp5a
 
 /// The least a first deposit should be: under it a channel may not open, or leaves too little to spend.
 const MIN_DEPOSIT_SATS: i64 = 250_000;
+/// The most one deposit should be: it becomes one connection, and that is the most a connection holds.
+const MAX_DEPOSIT_SATS: i64 = STARTER_EXPOSURE_CAP_SATS;
 
 /// Where a rules change made from one of the simple view's pages goes back to: that page, and no other address.
 fn back_page(back: Option<&str>) -> Option<&'static str> {
@@ -635,6 +637,13 @@ impl App {
             return Resp::redirect(&format!("{}login", to_root(&req.path)));
         };
         let ctx = Ctx { sid, csrf, flash };
+        // a piece of a file the owner adds: its body is the file's bytes, not a form, so its token comes in a header
+        if post && req.path == "/files-upload" && self.cfg.role == Role::Wallet {
+            if !self.auth.check_csrf(&ctx.sid, req.header("x-csrf-token")) {
+                return Resp::json(403, &json!({"ok": false, "reason": "This page is out of date: reload it and try again."}));
+            }
+            return self.files_upload(&req);
+        }
         if post {
             let form = req.form();
             if !self.auth.check_csrf(&ctx.sid, form.get("csrf").map(String::as_str).unwrap_or("")) {
@@ -726,9 +735,10 @@ impl App {
             Role::Gateway => (&GATEWAY_SECTIONS, GATEWAY_BRAND),
         };
         let pending = if logged_in && self.cfg.role == Role::Wallet { self.pending_count() } else { 0 };
-        // the owner's choice of view: the simple one has four entries, whatever the box can also do
+        // the owner's choice of view: the simple one has four entries, and Sell where the box can sell
         let advanced = (logged_in && self.cfg.role == Role::Wallet).then(|| self.prefs().advanced);
-        let sections = if advanced == Some(false) { &SIMPLE_SECTIONS } else { sections };
+        let simple: &'static [&'static Section] = if self.cfg.sell { &SIMPLE_SECTIONS_SELL } else { &SIMPLE_SECTIONS };
+        let sections = if advanced == Some(false) { simple } else { sections };
         Nav { active, csrf, pending, logged_in, sections, brand, advanced }
     }
 
@@ -784,9 +794,11 @@ impl App {
         let mut b = format!("<p class=\"lead\">Send XBT from any wallet or exchange to the address below. The app then moves it to your \
             Lightning node, where it becomes the balance you pay shops with.</p>\
             <section class=\"card\"><h2>1. Send to this address</h2><p><code class=\"mono deposit-address\">{}</code></p>\
-            <p class=\"small\">Send at least {} sats: a little goes to network fees, and the rest becomes your balance. The address belongs to this box. Why not straight to your node? Coins that pass through this address can be proven to be \
+            <p id=\"deposit-size\"><strong>How much?</strong> 0.1 XBT (10,000,000 sats) is plenty to start with: at the demo shop's prices it pays for a couple of hundred hours of video. \
+            Anything from {} sats up to {} XBT works, and you can add more at any time.</p>\
+            <p class=\"small\">A little goes to network fees, and the rest becomes your balance. The address belongs to this box. Why not straight to your node? Coins that pass through this address can be proven to be \
             XBT's alone, which the app requires before it pays through a channel.</p></section>",
-            esc(&addr), crate::html::group3(MIN_DEPOSIT_SATS as u64));
+            esc(&addr), crate::html::group3(MIN_DEPOSIT_SATS as u64), MAX_DEPOSIT_SATS / 100_000_000);
         // with the open key, one approval and the box does the rest by itself: find the deposit, move it, open the connection
         let funding = self.call("funding_status", json!({})).unwrap_or(Value::Null);
         let auto = funding["open_key"] == true;

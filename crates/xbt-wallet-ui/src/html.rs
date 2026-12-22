@@ -206,9 +206,9 @@ pub const SELL_HASH: Section = Section {
     also: &[],
     advanced: &[],
 };
-/// The simple view: four entries, one page each, for an owner who buys. Selling, setup and the other
-/// pages stay where they are, behind the Advanced switch.
-pub const SIMPLE_WALLET: Section = Section { label: "Wallet", tabs: &[Tab { href: "./wallet", title: "Wallet", label: "Wallet" }], also: &["Approvals", "Add money"], advanced: &[] };
+/// The simple view: four entries, one page each, for an owner who buys, and Sell as a fifth on a box that can
+/// sell ([`SIMPLE_SECTIONS_SELL`]). Setup and the other pages stay where they are, behind the Advanced switch.
+pub const SIMPLE_WALLET: Section = Section { label: "Wallet", tabs: &[Tab { href: "./wallet", title: "Wallet", label: "Wallet" }], also: &["Approvals", "Add money", "Get paid"], advanced: &[] };
 pub const SIMPLE_SHOPS: Section = Section {
     label: "Shops",
     tabs: &[Tab { href: "./browse", title: "Browse", label: "Shops" }],
@@ -218,6 +218,9 @@ pub const SIMPLE_SHOPS: Section = Section {
 pub const SIMPLE_LIMITS: Section = Section { label: "Limits", tabs: &[Tab { href: "./limits", title: "Limits", label: "Limits" }], also: &["Spending rules"], advanced: &[] };
 pub const SIMPLE_ACTIVITY: Section = Section { label: "Activity", tabs: &[Tab { href: "./activity", title: "Activity", label: "Activity" }], also: &[], advanced: &[] };
 pub const SIMPLE_SECTIONS: [&Section; 4] = [&SIMPLE_WALLET, &SIMPLE_SHOPS, &SIMPLE_LIMITS, &SIMPLE_ACTIVITY];
+pub const SIMPLE_SELL: Section = Section { label: "Sell", tabs: &[Tab { href: "./sell", title: "Sell", label: "Sell" }], also: &["Sell hashrate", "VPN exit"], advanced: &[] };
+/// The simple view on a box that can sell: hosting is one press away, not behind Home's card alone.
+pub const SIMPLE_SECTIONS_SELL: [&Section; 5] = [&SIMPLE_WALLET, &SIMPLE_SHOPS, &SIMPLE_SELL, &SIMPLE_LIMITS, &SIMPLE_ACTIVITY];
 /// The app with Sell (`XBT_UI_SELL=1`): buying and selling.
 pub const STREAM_SECTIONS: [&Section; 5] = [&SERVICES, &SELL, &WALLET, &APPS, &SETTINGS];
 pub const STREAM_SECTIONS_HASH: [&Section; 5] = [&SERVICES_HASH, &SELL_HASH, &WALLET, &APPS, &SETTINGS_HASH];

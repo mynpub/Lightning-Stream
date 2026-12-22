@@ -26,6 +26,8 @@ xbt-gateway = { path = "../xbt-gateway" }
 base64.workspace = true
 # the player's video, relayed from the connector on loopback (the tree's own HTTP client, already used by the gateway)
 ureq.workspace = true
+# free space on the disk, before a file the owner adds is written
+libc = "0.2"
 # Browse's Nostr page: the relay query and the listing checks
 xbt-nostr.workspace = true
 # the Services page and the Nostr page check a seller's signed listing (already in the tree through the gateway)

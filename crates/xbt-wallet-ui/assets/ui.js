@@ -715,6 +715,37 @@
   }
 
   // Expiry countdowns.
+  // Your files (Sell): the files chosen are sent in pieces, one after another, so that a film of any size fits
+  // through and a piece that fails is said at once. The page is loaded again when all are in.
+  // (in a function of its own: its names are common ones, and this file's own `add` and `say` must stay what they are)
+  (function () {
+  var add = $("#files-add"), pick = $("#files-pick");
+  if (add && pick && root.fetch) {
+    var say = function (t) { var p = $("#files-progress"); if (p) p.textContent = t; };
+    var piece = Number(add.getAttribute("data-piece")) || 2097152;
+    var send = function (file, offset) {
+      var end = Math.min(offset + piece, file.size), last = end >= file.size;
+      return root.fetch("./files-upload?name=" + encodeURIComponent(file.name) + "&offset=" + offset + (last ? "&last=1" : ""),
+        { method: "POST", credentials: "same-origin", headers: { "x-csrf-token": add.getAttribute("data-token"), "content-type": "application/octet-stream" },
+          body: file.slice(offset, end) })
+        .then(function (r) { return r.json(); })
+        .then(function (v) {
+          if (!v.ok) throw new Error(v.reason || "the box refused it");
+          say(file.name + ": " + (file.size ? Math.floor(end * 100 / file.size) : 100) + "%");
+          return last ? null : send(file, end);
+        });
+    };
+    pick.addEventListener("change", function () {
+      var files = Array.prototype.slice.call(pick.files || []);
+      if (!files.length) return;
+      pick.disabled = true;
+      files.reduce(function (before, f) { return before.then(function () { say(f.name + ": 0%"); return send(f, 0); }); }, Promise.resolve())
+        .then(function () { say("Done. Loading the list…"); root.location.hash = "your-files"; root.location.reload(); })
+        .catch(function (e) { pick.disabled = false; say("Not added: " + e.message); });
+    });
+  }
+  })();
+
   var cds = $$("[data-expires]");
   if (cds.length) {
     var tick = function () {
