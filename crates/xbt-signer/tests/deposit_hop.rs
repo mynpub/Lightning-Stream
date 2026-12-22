@@ -316,9 +316,9 @@ fn the_coins_a_closed_channel_gave_back_open_a_new_one_to_the_same_node() {
     assert_eq!(s.funding_order_step_for_test().unwrap()["funding_order"]["opened"].as_str(), Some("ff".repeat(32).as_str()));
     assert_eq!(opens(), 1);
 
-    // not a coin of another channel, of another node, a small one, or an unconfirmed one
+    // not a coin from a channel with another node, a small one, or an unconfirmed one
     let other = format!("03{}", "cd".repeat(32));
-    *node.back.lock().unwrap() = vec![coin(&"ee".repeat(32), &peer, &"c2".repeat(32), 240_000, 3), coin(&"ff".repeat(32), &other, &"c3".repeat(32), 240_000, 3),
+    *node.back.lock().unwrap() = vec![coin(&"ee".repeat(32), &other, &"c2".repeat(32), 240_000, 3), coin(&"ff".repeat(32), &other, &"c3".repeat(32), 240_000, 3),
                                       coin(&"ff".repeat(32), &peer, &"c4".repeat(32), 19_999, 3), coin(&"ff".repeat(32), &peer, &"c5".repeat(32), 240_000, 0)];
     look_again();
     assert!(s.reopen_step_for_test().is_none());
@@ -349,8 +349,9 @@ fn the_coins_a_closed_channel_gave_back_open_a_new_one_to_the_same_node() {
     look_again();
     assert!(s.reopen_step_for_test().unwrap()["reopen"]["waits"].is_string());
     node.unreachable.store(false, std::sync::atomic::Ordering::SeqCst);
-    for t in ["d1", "d2"] {
-        *node.back.lock().unwrap() = vec![coin(&"ff".repeat(32), &peer, &t.repeat(32), 230_000, 2)];
+    // the second from a channel that node opened to here (bought room): what the box earned through it
+    for (ch, t) in [("ff", "d1"), ("ee", "d2")] {
+        *node.back.lock().unwrap() = vec![coin(&ch.repeat(32), &peer, &t.repeat(32), 230_000, 2)];
         look_again();
         assert!(s.reopen_step_for_test().unwrap()["reopen"]["opened"].is_string());
     }

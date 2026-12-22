@@ -197,6 +197,8 @@ pub const GENESIS_ONION: &str = "ywcqvtf3jcntadpjky46z7hwz3jx5jz43qa6m4qtqtczp5a
 
 /// The least a first deposit should be: under it a channel may not open, or leaves too little to spend.
 const MIN_DEPOSIT_SATS: i64 = 250_000;
+/// The most one deposit should be: it becomes one connection, and that is the most a connection holds.
+const MAX_DEPOSIT_SATS: i64 = STARTER_EXPOSURE_CAP_SATS;
 
 /// Where a rules change made from one of the simple view's pages goes back to: that page, and no other address.
 fn back_page(back: Option<&str>) -> Option<&'static str> {
@@ -784,9 +786,11 @@ impl App {
         let mut b = format!("<p class=\"lead\">Send XBT from any wallet or exchange to the address below. The app then moves it to your \
             Lightning node, where it becomes the balance you pay shops with.</p>\
             <section class=\"card\"><h2>1. Send to this address</h2><p><code class=\"mono deposit-address\">{}</code></p>\
-            <p class=\"small\">Send at least {} sats: a little goes to network fees, and the rest becomes your balance. The address belongs to this box. Why not straight to your node? Coins that pass through this address can be proven to be \
+            <p id=\"deposit-size\"><strong>How much?</strong> 0.1 XBT (10,000,000 sats) is plenty to start with: at the demo shop's prices it pays for a couple of hundred hours of video. \
+            Anything from {} sats up to {} XBT works, and you can add more at any time.</p>\
+            <p class=\"small\">A little goes to network fees, and the rest becomes your balance. The address belongs to this box. Why not straight to your node? Coins that pass through this address can be proven to be \
             XBT's alone, which the app requires before it pays through a channel.</p></section>",
-            esc(&addr), crate::html::group3(MIN_DEPOSIT_SATS as u64));
+            esc(&addr), crate::html::group3(MIN_DEPOSIT_SATS as u64), MAX_DEPOSIT_SATS / 100_000_000);
         // with the open key, one approval and the box does the rest by itself: find the deposit, move it, open the connection
         let funding = self.call("funding_status", json!({})).unwrap_or(Value::Null);
         let auto = funding["open_key"] == true;
