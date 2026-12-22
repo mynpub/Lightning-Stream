@@ -19,6 +19,11 @@ use crate::server::{Req, Resp};
 /// What the wallet's rail macaroon must grant, and nothing more (the signer refuses more on mainnet).
 pub const RAIL_OPS: [&str; 4] = ["info:read", "offchain:read", "offchain:write", "onchain:read"];
 pub const RAIL_MACAROON: &str = "rail.macaroon";
+/// The key the funding step opens the first channel with (`xbt_signer::ln_open`), beside the rail's: made only
+/// with a box's first rail key (a new install), never added to a box that pays already.
+pub const OPEN_MACAROON: &str = "open.macaroon";
+/// What it holds: the signer's `ln_open::OPEN_OPS`, written out (this crate does not link the signer; a test holds them equal).
+pub const OPEN_OPS: [&str; 6] = ["address:write", "offchain:read", "offchain:write", "onchain:read", "onchain:write", "peers:write"];
 pub const MAINNET_ACK_FILE: &str = "mainnet-ack";
 
 /// What every page says while the owner has yet to confirm paying with real money (mainnet).
@@ -340,6 +345,12 @@ impl App {
             "<p class=\"lead\">The app pays for services through your own Lightning node. Connect it once with a key \
              you make in your node's app. The key lets the app pay within your spending rules; it cannot open or close channels.</p>"
         });
+        // a new install holds a second key, for Add money's steps: said where the first is said to open no channel
+        if ln.dir.join(OPEN_MACAROON).is_file() {
+            b.push_str("<p>The app also holds a second key, used only when you approve a step on <a href=\"./add-money\">Add money</a>: with it the \
+                        app asks your node for an address and opens your first connection from your deposit. It is listed below, and you can \
+                        revoke it once your connection is open.</p>");
+        }
         let needs_ack = have && main && (!acked || status["real_money_ack_needed"] == true);
         b.push_str(&format!("<section class=\"status {}\"><p class=\"status-head\">{}</p><p>{}</p></section>",
             if ready { "ok" } else if have { "warn" } else { "bad" },
@@ -431,6 +442,12 @@ impl App {
             ("Key", if auto { format!("<span class=\"pill good\">made by the app</span> with only <code>{}</code>, under a root key of its own: \
                               you can revoke it in your node's app ({})", RAIL_OPS.join(" "), esc(&crate::node_keys::root_key_line(&ln.dir, RAIL_MACAROON))) }
                     else if have { "<span class=\"pill good\">stored</span> (never shown again)".into() } else { "<span class=\"pill warn\">none</span>".into() }),
+            ("Key to open your first connection", if ln.dir.join(OPEN_MACAROON).is_file() {
+                format!("<span class=\"pill good\">made by the app</span> with <code>{}</code>, under a root key of its own ({}). It is used only when you \
+                         approve Add money's steps: for a new address of your node, and to open one connection from your deposit. Once your connection \
+                         is open you can revoke it in your node's app; the app pays without it.",
+                        OPEN_OPS.join(" "), esc(&crate::node_keys::root_key_line(&ln.dir, OPEN_MACAROON)))
+            } else { "none: you open connections in your node's own app".to_string() }),
             ("Before you uninstall", {
                 let mut ids = crate::node_keys::root_key_ids(&ln.dir);
                 ids.extend(crate::node_keys::root_key_ids(&self.cfg.gw.dir));
@@ -471,6 +488,8 @@ impl App {
             } else { "Paying with real money was not on.".to_string() }),
             Some("remove") => remove_shared(dir, RAIL_MACAROON).map(|had| {
                 let _ = remove_shared(dir, MAINNET_ACK_FILE);
+                // the key the first channel is opened with goes with the one the app pays with
+                let _ = remove_shared(dir, OPEN_MACAROON);
                 // a key the app made itself is not made again at the next start
                 let _ = crate::node_keys::turn_off(dir);
                 // the owner's own key, on a box that makes one: the next start makes the app's

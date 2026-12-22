@@ -200,6 +200,8 @@ pub struct SignerOptions {
     pub keystore: Option<Arc<KeyStore>>,
     /// AGP-048: the LN node `rail=ln` pays through (default: `B2_LN_REST` / `B2_LN_MACAROON` / `B2_LN_TLS_CERT`).
     pub ln: Option<Arc<dyn LnBackend>>,
+    /// The node with the open key, for the funding step (default: `B2_LN_REST` / `B2_LN_OPEN_MACAROON`).
+    pub ln_open: Option<Arc<dyn crate::ln_open::OpenBackend>>,
     /// How the ticket payer talks HTTP to sellers (default: [`crate::ticket_pay::UreqWire`]).
     pub ticket_wire: Option<Arc<dyn crate::ticket_pay::TicketWire>>,
 }
@@ -234,11 +236,17 @@ pub struct Signer {
     /// rail shut, and the write-ahead payment book.
     pub ln: Option<Arc<dyn LnBackend>>,
     pub ln_error: Option<String>,
+    /// The node with the open key ([`crate::ln_open`]): none where the owner opens channels themselves.
+    pub ln_open: Option<Arc<dyn crate::ln_open::OpenBackend>>,
+    pub ln_open_error: Option<String>,
+    pub funding: crate::ln_open::FundingLog,
     pub ln_book: LnBook,
     /// AGP-049: channel funding verdicts from our own node, per funding outpoint (final ones only).
     /// Funding verdicts by funding, with the hash of the block each was reached on (AGP-066), kept on
     /// disk too, so a pruned node can still use a channel whose blocks it no longer has.
     pub(crate) ln_funding: crate::ln_funding::Kept,
+    /// Transactions behind fundings that our node no longer has, handed over and checked ([`crate::ln_funding_extra`]).
+    pub(crate) ln_funding_extra: crate::ln_funding_extra::Extra,
     /// Stream tickets ([`crate::ticket_rail`]): the book (opened when first needed), what kept it
     /// from coming up at start, the seed once read, and whether the node's payment list has been
     /// read to its end since this process started.
@@ -296,6 +304,8 @@ pub struct Signer {
     pub(crate) me: std::sync::OnceLock<std::sync::Weak<Signer>>,
     /// AGP-063 W4: the one-time code that enrols the first human key.
     pub(crate) enroll: Mutex<crate::admin::EnrollCode>,
+    /// This run's gate for PIN approvals ([`crate::pin`]): the token the UI reads beside the enrolment code's copy.
+    pub(crate) pin_gate: Mutex<String>,
     /// AGP-089: the human-signed messages already used (one signature, one operation).
     pub(crate) used_sigs: crate::admin::UsedSigs,
     /// Sellers caught charging more than the wallet could account for, blocked until the owner lifts it.
@@ -344,7 +354,18 @@ impl Signer {
         Self::check_anchor_at_start(&anchor, &config)?;
         let hot = Arc::new(HotWallet::open(&run.join("hot.json"), node.clone(), &hrp, keystore.clone(), Some(sigaudit.clone()),
                                            config.hot_balance_cap_sats)?);
-        hot.reconcile(std::env::var("B2_HOT_SCAN").map(|v| v != "0").unwrap_or(true));
+        // checked against the node on a thread of its own: the UTXO set scan takes minutes on a slow disk, and the
+        // signer waited for it (30 s, every start, on StartOS) before serving. The coins it holds stay unverified
+        // until it answers; a send meanwhile is kept as it is (reconcile asks first, then merges)
+        // (a node given in the options, the tests' fake chain, answers at once: checked here, as before)
+        let scan = std::env::var("B2_HOT_SCAN").map(|v| v != "0").unwrap_or(true);
+        if opts.node.is_some() {
+            hot.reconcile(scan);
+        } else {
+            let h = hot.clone();
+            std::thread::Builder::new().name("hot-reconcile".into()).spawn(move || { h.reconcile(scan); })
+                .map_err(|e| err("io", format!("hot-reconcile thread: {e}")))?;
+        }
         let legacy_channels = crate::legacy::LegacyChannels::read(&run.join("channels.json"));
         if let Some(n) = legacy_channels.notice() {
             eprintln!("xbt-signer: {}", n["what_to_do"].as_str().unwrap_or_default());
@@ -366,17 +387,27 @@ impl Signer {
                 Err(e) => (None, Some(e.msg)),
             },
         };
+        // a wrong open key shuts only the funding step: the owner then opens the channel in the node's own app
+        let (ln_open, ln_open_error) = match opts.ln_open.clone() {
+            Some(b) => (Some(b), None),
+            None => match crate::ln_open::LndOpen::from_env(chain == "main") {
+                Ok(b) => (b.map(|b| Arc::new(b) as Arc<dyn crate::ln_open::OpenBackend>), None),
+                Err(e) => (None, Some(e.msg)),
+            },
+        };
+        let funding = crate::ln_open::FundingLog::open(&run.join(crate::ln_open::LOG_FILE));
         let ln_book = LnBook::open(&run.join("ln_payments.json"))?;
         let ln_funding = crate::ln_funding::Kept::open(&run.join(crate::ln_funding::KEPT_FILE));
+        let ln_funding_extra = crate::ln_funding_extra::Extra::open(&run.join(crate::ln_funding_extra::FILE));
         let seller_blocks = crate::seller_block::SellerBlocks::open(&run);
         let s = Arc::new(Self { root: root.into(), run, config: RwLock::new(config), engine, node, chain, hrp, mining, sock_path,
                                 human_pubkey: RwLock::new(human_pubkey), spend: Mutex::new(()), approval_outcomes: Mutex::new(HashMap::new()), boot_policy: raw,
                                 keystore, sigaudit, anchor, hot, legacy_channels, net: Mutex::new(None), watch_interval,
-                                ln, ln_error, ln_book, ln_funding, tickets: Mutex::new(None),
+                                ln, ln_error, ln_open, ln_open_error, funding, ln_book, ln_funding, ln_funding_extra, tickets: Mutex::new(None),
                                 ticket_error: Mutex::new(None), ticket_seed: Mutex::new(None), ticket_synced: std::sync::atomic::AtomicBool::new(false),
                                 ticket_pace: crate::ticket_rail::Pace::default(), ln_channels_out: Mutex::new(None), ln_last_out: Mutex::new(None), tip_seen: Mutex::new(None), tip_asking: std::sync::atomic::AtomicBool::new(false), ticket_refreshing: Mutex::new(HashSet::new()), ticket_off_channel: Mutex::new(HashMap::new()), ticket_queued: Mutex::new(Default::default()),
                                 ticket_wire: opts.ticket_wire.clone().unwrap_or_else(|| Arc::new(crate::ticket_pay::UreqWire::with_root(root))),
-                                ticket_http: Mutex::new(HashMap::new()), draw_http: Mutex::new(HashMap::new()), route_terms: Mutex::new(HashMap::new()), identity_write: Mutex::new(()), ticket_cancel_tried: Mutex::new(HashSet::new()), ticket_late_tries: Mutex::new(HashMap::new()), ticket_start_stopped: Mutex::new(vec![]), ticket_unanswered: Mutex::new(HashMap::new()), ticket_stopping: Mutex::new(HashSet::new()), me: std::sync::OnceLock::new(), enroll: Mutex::new(Default::default()),
+                                ticket_http: Mutex::new(HashMap::new()), draw_http: Mutex::new(HashMap::new()), route_terms: Mutex::new(HashMap::new()), identity_write: Mutex::new(()), ticket_cancel_tried: Mutex::new(HashSet::new()), ticket_late_tries: Mutex::new(HashMap::new()), ticket_start_stopped: Mutex::new(vec![]), ticket_unanswered: Mutex::new(HashMap::new()), ticket_stopping: Mutex::new(HashSet::new()), me: std::sync::OnceLock::new(), enroll: Mutex::new(Default::default()), pin_gate: Mutex::new(String::new()),
                                 used_sigs: crate::admin::UsedSigs::new(&root.join(".run").join(crate::admin::USED_SIGS_FILE)),
                                 seller_blocks });
         let _ = s.me.set(Arc::downgrade(&s));
@@ -387,6 +418,7 @@ impl Signer {
         } else {
             let _ = std::fs::remove_file(s.run.join(crate::admin::ENROLL_CODE_FILE));
         }
+        s.issue_pin_gate();
         Ok(s)
     }
 
@@ -431,6 +463,7 @@ impl Signer {
     }
 
     pub(crate) fn set_config_live(&self, c: PolicyConfig) {
+        self.anchor.set_interval(c.anchor_interval_s as f64);
         *self.config.write().unwrap_or_else(|p| p.into_inner()) = c;
     }
 
@@ -684,6 +717,23 @@ impl Signer {
                 let _g = self.lock();
                 sanitize(self.sweep_hot_signed(p))
             }
+            "deposit_status" => sanitize(self.deposit_status(p)),
+            "funding_address" => sanitize(self.funding_address()),
+            "funding_status" => sanitize(self.funding_status()),
+            "ln_funding_proof" => sanitize(self.ln_funding_proof(p)),
+            "funding_order_set" => {
+                let _g = self.lock();
+                sanitize(self.funding_order_set(p))
+            }
+            "funding_order_cancel" => sanitize(self.funding_order_cancel()),
+                        "channel_open" => {
+                let _g = self.lock();
+                sanitize(self.channel_open_signed(p))
+            }
+            "deposit_forward" => {
+                let _g = self.lock();
+                sanitize(self.deposit_forward_signed(p))
+            }
             "signatures" => {
                 let chk = match self.anchor.check() {
                     Ok(c) => c,
@@ -770,7 +820,24 @@ impl Signer {
                 }
             }
         });
-        self.watch_step("anchor", &mut actions, |actions| {
+        self.watch_step("funding_order", &mut actions, |actions| {
+            if let Some(a) = self.funding_order_step() {
+                actions.push(a);
+            }
+        });
+        self.watch_step("reopen", &mut actions, |actions| {
+            if let Some(a) = self.reopen_step() {
+                actions.push(a);
+            }
+        });
+                self.watch_step("approval_reset", &mut actions, |actions| {
+            match self.approval_reset_apply_due() {
+                Ok(true) => actions.push(json!({"approval_reset": "done"})),
+                Ok(false) => {}
+                Err(e) => actions.push(json!({"approval_reset": {"error": trunc(&e.msg, 200)}})),
+            }
+        });
+                self.watch_step("anchor", &mut actions, |actions| {
             if self.anchor.due() {
                 let r = self.anchor.anchor("periodic");
                 if r.get("ok") != Some(&Value::Bool(true)) || !truthy(r.get("unchanged")) {
@@ -820,6 +887,468 @@ impl Signer {
             let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
             actions.push(json!({"watcher_panic": name, "detail": trunc(&why, 200)}));
         }
+    }
+
+    fn deposit_keys(&self) -> Result<Vec<crate::deposit::DepositKey>> {
+        self.hot.deposit_keys(xbt_primitives::network::Chain::from_name(&self.chain)?)
+    }
+
+    /// `deposit_status`: the box's deposit address ([`crate::deposit`]), and with `scan` the confirmed coins there
+    /// now. Without `scan` nothing is asked of the node: scanning its coins can take minutes.
+    fn deposit_status(&self, p: &Value) -> Value {
+        let keys = match self.deposit_keys() {
+            Ok(k) => k,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        let mut out = json!({"ok": true, "address": keys[0].address, "script": hex::encode(&keys[0].spk), "fee_sats": crate::deposit::forward_fee(1), "scanned": false});
+        if p.get("scan").and_then(Value::as_bool) == Some(true) {
+            let found = match crate::deposit::scan(&*self.node, &keys) {
+                Ok(f) => f,
+                Err(e) => return with(out, json!({"scan_error": trunc(&e.msg, 200)})),
+            };
+            let tip = self.node.call("getblockcount", json!([])).ok().and_then(|v| py_int(Some(&v)));
+            let coins: Vec<Value> = found.iter().map(|f| json!({"txid": f.coin.txid, "vout": f.coin.vout, "value_sats": f.coin.value,
+                "address": keys[f.key].address, "confirmations": tip.zip(f.height).map(|(t, h)| (t - h + 1).max(0))})).collect();
+            let n = found.len().min(crate::deposit::MAX_INPUTS);
+            out = with(out, json!({"scanned": true, "coins": coins, "confirmed_sats": found.iter().map(|f| f.coin.value).sum::<i64>(),
+                                   "fee_sats": crate::deposit::forward_fee(n.max(1))}));
+        }
+        out
+    }
+
+    /// `deposit_forward`: everything confirmed at the deposit addresses, sent to `to` (an address of the owner's
+    /// Lightning node) in one transaction pinned to XBT by its scriptSigs. Needs the human's signature over
+    /// [`crate::approval::deposit_forward_message`], used once.
+    fn deposit_forward_signed(&self, p: &Value) -> Value {
+        let to = str_or_empty(p.get("to")).trim().to_string();
+        let (Some(expiry), Some(sig)) = (py_int(p.get("expiry")), x2b(&str_or_empty(p.get("signature")))) else {
+            return json!({"ok": false, "reason": "bad expiry or signature"});
+        };
+        let keys = match self.deposit_keys() {
+            Ok(k) => k,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        let msg = crate::approval::deposit_forward_message(&keys[0].address, &to, expiry);
+        if self.human_key().is_empty() || sig.is_empty() || !verify(&self.human_key(), &msg, &sig) {
+            return json!({"ok": false, "reason": "deposit_forward requires a valid human signature"});
+        }
+        if (expiry as f64) < self.now() {
+            return json!({"ok": false, "reason": "deposit signature expired"});
+        }
+        // one signature forwards once (as a sweep's: it carries an expiry and no nonce)
+        self.deposit_forward_do(&keys, &to, "human:deposit_forward_signature", &|| self.check_sig(&msg, p, expiry))
+    }
+
+    /// What [`Self::deposit_forward_signed`] does once the owner's approval is known to be good: `spend` uses
+    /// that approval up at the last moment before anything is signed (`None`: go on), and `rule` is what the
+    /// signatures are logged under.
+    fn deposit_forward_do(&self, keys: &[crate::deposit::DepositKey], to: &str, rule: &str, spend: &dyn Fn() -> Option<Value>) -> Value {
+        let to = to.to_string();
+        let spk = match address_to_spk(&to, &self.hrp) {
+            Ok(s) => s,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        // with the open key, a deposit goes only to an address the node itself gave this signer
+        if self.ln_open.is_some() && !self.funding.is_node_address(&to) {
+            return json!({"ok": false, "reason": "that is not an address your Lightning node gave the app: the deposit is forwarded only to one it did"});
+        }
+        let found = match crate::deposit::scan(&*self.node, keys) {
+            Ok(f) => f,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        if found.is_empty() {
+            return json!({"ok": false, "reason": "no confirmed deposit at the deposit address yet"});
+        }
+        let coins: Vec<(&crate::deposit::DepositKey, crate::deposit::DepositCoin)> =
+            found.iter().take(crate::deposit::MAX_INPUTS).map(|f| (&keys[f.key], f.coin.clone())).collect();
+        let fee = crate::deposit::forward_fee(coins.len());
+        let tx = match crate::deposit::forward_from(&coins, &spk, fee) {
+            Ok(t) => t,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        if let Some(d) = spend() {
+            return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
+        }
+        sigaudit::set_rule(rule);
+        let (txid, sats_out) = (tx.txid(), tx.outputs[0].value);
+        // every signature the signer makes is in its log before the transaction leaves
+        for (inp, (k, _)) in tx.inputs.iter().zip(&coins) {
+            let sig = crate::ln_funding::pushes(&inp.script_sig).and_then(|p| p.into_iter().next()).unwrap_or_default();
+            if let Err(e) = self.sigaudit.record("deposit_forward", &sig, "", &to, json!({"txid": txid, "key_spk": hex::encode(&k.spk), "sighash": "0x21",
+                                                                                           "amount_sats": sats_out})) {
+                return json!({"ok": false, "reason": trunc(&e.msg, 200)});
+            }
+        }
+        if let Err(e) = self.node.call("sendrawtransaction", json!([tx.to_hex()])) {
+            return json!({"ok": false, "reason": format!("the node refused the forwarding transaction: {}", trunc(&e.msg, 200)), "txid": txid});
+        }
+        // which coin a channel may be opened from: said beside the result if it could not be written
+        let kept = self.funding.add_forward(&txid, &to, sats_out, self.now() as i64).err().map(|e| e.msg);
+        self.engine.audit.append(json!({"type": "deposit_forward", "to": to, "sats": sats_out, "fee_sats": fee, "inputs": coins.len(), "txid": txid,
+                                        "ts": ts_value(self.now())}));
+        self.anchor_after("deposit_forward");
+        self.mine_safe();
+        let mut out = json!({"ok": true, "to": to, "txid": txid, "sats": sats_out, "fee_sats": fee, "inputs": coins.len(), "left_behind": found.len() - coins.len()});
+        if let Some(e) = kept {
+            out["record_error"] = trunc(&e, 200).into();
+        }
+        out
+    }
+
+    /// `funding_address`: a new address of the owner's Lightning node, asked for with the open key and
+    /// remembered: the only kind of address a deposit is forwarded to while there is an open key.
+    fn funding_address(&self) -> Value {
+        let Some(node) = &self.ln_open else {
+            return json!({"ok": false, "reason": self.ln_open_error.clone().unwrap_or_else(|| "the app has no key to open channels with".into()), "open_key": false});
+        };
+        // one address until a deposit has gone to it: looking at the page again asks the node for nothing
+        if let Some(addr) = self.funding.unused_address().filter(|a| address_to_spk(a, &self.hrp).is_ok()) {
+            return json!({"ok": true, "address": addr});
+        }
+        let addr = match node.new_address() {
+            Ok(a) => a,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        if address_to_spk(&addr, &self.hrp).is_err() {
+            return json!({"ok": false, "reason": "the Lightning node gave an address of another network"});
+        }
+        match self.funding.add_address(&addr) {
+            Ok(()) => json!({"ok": true, "address": addr}),
+            Err(e) => json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        }
+    }
+
+    /// Confirmations of the forwarded deposit `txid`'s one output, as our node has it: `None` when it is spent or unknown.
+    fn forward_confirmations(&self, txid: &str) -> Option<i64> {
+        let v = self.node.call("gettxout", json!([txid, 0, true])).ok()?;
+        v.get("confirmations").and_then(|c| py_int(Some(c)))
+    }
+
+    /// `ln_funding_proof`: transactions behind a channel's funding, each with the proof of its block (`items`: a list
+    /// of `{"raw", "proof", "height"}`: hex, and the block's height), for a node that has pruned them. Each is checked on our own node
+    /// ([`crate::ln_funding_extra::verify`]) and kept; the funding proof then reads them where the node gives nothing.
+    /// Anyone may hand them over: nothing is taken on the sender's word, and nothing is paid or signed by this.
+    fn ln_funding_proof(&self, p: &Value) -> Value {
+        let items = p.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        if items.is_empty() || items.len() > crate::ln_funding_extra::MAX_CALL {
+            return json!({"ok": false, "reason": format!("items: 1 to {} transactions, each with its proof", crate::ln_funding_extra::MAX_CALL)});
+        }
+        let (mut good, mut refused) = (vec![], vec![]);
+        for it in &items {
+            match crate::ln_funding_extra::verify(&*self.node, &str_or_empty(it.get("raw")), &str_or_empty(it.get("proof")), py_int(it.get("height")).unwrap_or(-1)) {
+                Ok(v) => good.push(v),
+                Err(e) => refused.push(trunc(&e.msg, 200)),
+            }
+        }
+        let checked = good.len();
+        match self.ln_funding_extra.keep(good) {
+            Ok(new) => json!({"ok": true, "checked": checked, "new": new, "refused": refused, "kept": self.ln_funding_extra.len()}),
+            Err(e) => json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        }
+    }
+
+    /// `funding_status`: whether the app can open channels, the deposits it forwarded (with their confirmations and
+    /// the channel opened from each), and the channels still opening.
+    fn funding_status(&self) -> Value {
+        let forwards: Vec<Value> = self.funding.forwards().into_iter().rev().take(10).map(|mut f| {
+            if f.get("channel").is_none() {
+                f["confirmations"] = f["txid"].as_str().and_then(|t| self.forward_confirmations(t)).map(Value::from).unwrap_or(Value::Null);
+            }
+            f
+        }).collect();
+        let pending = self.ln_open.as_ref().and_then(|n| n.pending().ok()).map(|p| p.len());
+        json!({"ok": true, "open_key": self.ln_open.is_some(), "open_key_error": self.ln_open_error, "forwards": forwards, "opening": pending,
+               "closing": self.ln_open.as_ref().and_then(|n| n.closing().ok()), "order": self.funding.order(),
+               "reopens": self.funding.reopens().into_iter().rev().take(3).collect::<Vec<_>>(), "reopen": self.funding.reopen_note()})
+    }
+
+    /// `funding_order_set`: the owner's one approval for the first deposit ([`crate::approval::funding_order_message`]).
+    /// From then on the watcher looks for the deposit, sends it to `to` (an address the node gave this signer) and
+    /// opens one channel to `peer` from it, with no further approval. It can do nothing else: the destination and
+    /// the peer are the signed ones, and only the forwarded coin funds the channel. A deposit that arrives after
+    /// `expiry` (at most [`ORDER_MAX_S`] ahead) waits for a new approval.
+    fn funding_order_set(&self, p: &Value) -> Value {
+        let g = |k: &str| str_or_empty(p.get(k)).trim().to_string();
+        let (to, peer, host) = (g("to"), g("peer").to_ascii_lowercase(), g("host"));
+        let Some(expiry) = py_int(p.get("expiry")) else { return json!({"ok": false, "reason": "bad expiry"}) };
+        if self.ln_open.is_none() {
+            return json!({"ok": false, "reason": self.ln_open_error.clone().unwrap_or_else(|| "the app has no key to open channels with".into())});
+        }
+        if crate::ln_open::hosts(&host).filter(|_| crate::ln_open::valid_pubkey(&peer)).is_none() {
+            return json!({"ok": false, "reason": "the peer is a node key (66 hex characters) and its address with a port (a few addresses, separated by commas, are tried in order)"});
+        }
+        if !self.funding.is_node_address(&to) {
+            return json!({"ok": false, "reason": "that is not an address your Lightning node gave the app: the deposit is forwarded only to one it did"});
+        }
+        let now = self.now() as i64;
+        if expiry > now + ORDER_MAX_S + 600 {
+            return json!({"ok": false, "reason": "the approval reaches too far ahead: at most 7 days"});
+        }
+        let keys = match self.deposit_keys() {
+            Ok(k) => k,
+            Err(e) => return json!({"ok": false, "reason": trunc(&e.msg, 200)}),
+        };
+        let msg = crate::approval::funding_order_message(&keys[0].address, &to, &peer, &host, expiry);
+        if let Some(d) = self.check_sig(&msg, p, expiry) {
+            return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
+        }
+        let order = json!({"deposit_address": keys[0].address, "to": to, "peer": peer, "host": host, "expiry": expiry, "asked": now, "state": "waiting"});
+        if let Err(e) = self.funding.set_order(Some(order.clone())) {
+            return json!({"ok": false, "reason": trunc(&e.msg, 200)});
+        }
+        self.engine.audit.append(json!({"type": "funding_order", "to": order["to"], "peer": order["peer"], "host": order["host"], "expiry": expiry,
+                                        "ts": ts_value(self.now())}));
+        json!({"ok": true, "order": order})
+    }
+
+    /// `funding_order_cancel`: the order ends where it is. A deposit already sent to the node stays there, and its
+    /// channel then needs the owner's own approval (`channel_open`).
+    fn funding_order_cancel(&self) -> Value {
+        let had = self.funding.order().is_some();
+        if let Err(e) = self.funding.set_order(None) {
+            return json!({"ok": false, "reason": trunc(&e.msg, 200)});
+        }
+        if had {
+            self.engine.audit.append(json!({"type": "funding_order_cancelled", "ts": ts_value(self.now())}));
+        }
+        json!({"ok": true, "cancelled": had})
+    }
+
+    /// [`Self::funding_order_step`], for the tests of this crate's `tests/`.
+    #[doc(hidden)]
+    pub fn funding_order_step_for_test(&self) -> Option<Value> {
+        self.funding_order_step()
+    }
+
+    /// The watcher's part of a funding order: look for the deposit (not on every tick: a scan of the node's coins
+    /// is slow), forward it, and once it has a confirmation open the channel, trying again while the other node
+    /// is not ready. `Some`: what it did, for the watcher's log.
+    pub(crate) fn funding_order_step(&self) -> Option<Value> {
+        let o = self.funding.order()?;
+        let now = self.now() as i64;
+        let n = |k: &str| py_int(o.get(k)).unwrap_or(0);
+        let t = |k: &str| str_or_empty(o.get(k));
+        if o["state"] == "done" {
+            return None;
+        }
+        let _c = sigaudit::context(Some("watcher"), Some("human:funding_order"));
+        let forward = t("forward_txid");
+        if forward.is_empty() {
+            if now > n("expiry") {
+                let _ = self.funding.set_order(None);
+                self.engine.audit.append(json!({"type": "funding_order_expired", "ts": ts_value(self.now())}));
+                return Some(json!({"funding_order": "expired"}));
+            }
+            let every = if now - n("asked") < 86_400 { ORDER_SCAN_S } else { ORDER_SCAN_LATER_S };
+            if now - n("last_scan") < every {
+                return None;
+            }
+            // a deposit is found only once a block has it: no new block, nothing new to find
+            let height = self.height().ok();
+            if height.is_some() && height == py_int(o.get("last_height")).filter(|_| o.get("last_scan").is_some()) {
+                return None;
+            }
+            let _ = self.funding.patch_order(json!({"last_scan": now, "last_height": height}));
+            let keys = self.deposit_keys().ok()?;
+            // outside the lock: a scan can take minutes, and finds nothing most times
+            let found = match crate::deposit::scan(&*self.node, &keys) {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = self.funding.patch_order(json!({"last_error": trunc(&e.msg, 200)}));
+                    return None;
+                }
+            };
+            if found.is_empty() {
+                return None;
+            }
+            let r = {
+                let _g = self.lock();
+                self.deposit_forward_do(&keys, &t("to"), "human:funding_order", &|| None)
+            };
+            return Some(if r["ok"] == true {
+                let _ = self.funding.patch_order(json!({"state": "forwarded", "forward_txid": r["txid"], "sats": r["sats"], "last_error": Value::Null}));
+                json!({"funding_order": {"forwarded": r["txid"], "sats": r["sats"]}})
+            } else {
+                let _ = self.funding.patch_order(json!({"last_error": r["reason"]}));
+                json!({"funding_order": {"forward_refused": r["reason"]}})
+            });
+        }
+        // the deposit is on the node: its channel, as soon as it has a confirmation
+        let tries = n("tries");
+        if now - n("last_try") < if tries < ORDER_QUICK_TRIES { ORDER_RETRY_S } else { ORDER_RETRY_LATER_S } {
+            return None;
+        }
+        if self.funding.forward(&forward).is_some_and(|f| f.get("channel").is_some()) {
+            let _ = self.funding.patch_order(json!({"state": "done"}));
+            return None;
+        }
+        if self.forward_confirmations(&forward).unwrap_or(0) < 1 {
+            return None;
+        }
+        let node = self.ln_open.clone()?;
+        let (peer, host) = (t("peer"), t("host"));
+        let hosts = crate::ln_open::hosts(&host)?;
+        let r = {
+            let _g = self.lock();
+            self.channel_open_do(node.as_ref(), &peer, &host, &hosts, &forward, &|| None)
+        };
+        Some(if r["ok"] == true {
+            let _ = self.funding.patch_order(json!({"state": "done", "funding_txid": r["funding_txid"], "last_error": Value::Null}));
+            json!({"funding_order": {"opened": r["funding_txid"]}})
+        } else {
+            let _ = self.funding.patch_order(json!({"last_try": now, "tries": tries + 1, "last_error": r["reason"]}));
+            json!({"funding_order": {"open_waits": r["reason"]}})
+        })
+    }
+
+    /// [`Self::reopen_step`], for the tests of this crate's `tests/`.
+    #[doc(hidden)]
+    pub fn reopen_step_for_test(&self) -> Option<Value> {
+        self.reopen_step()
+    }
+
+    /// The watcher's part after a channel closed: a coin that came back from a channel this signer opened goes into
+    /// one new private channel to the same peer, at the address the owner signed for when that channel was ordered.
+    /// Nothing else can be spent this way: not a coin from anywhere else, not to another peer. A coin under
+    /// [`REOPEN_MIN_SATS`] is left, and so is everything after [`REOPEN_WEEK_MOST`] reopenings in a week (a peer that
+    /// keeps closing would otherwise cost a fee each time). `Some`: what it did, for the watcher's log.
+    pub(crate) fn reopen_step(&self) -> Option<Value> {
+        let node = self.ln_open.clone()?;
+        let now = self.now() as i64;
+        let note = self.funding.reopen_note();
+        if now - py_int(note.get("last_look")).unwrap_or(0) < REOPEN_LOOK_S {
+            return None;
+        }
+        let channels = self.funding.channels();
+        if channels.is_empty() {
+            return None;
+        }
+        let noted = |err: Option<String>| {
+            let _ = self.funding.set_reopen_note(json!({"last_look": now, "last_error": err}));
+        };
+        let back = match node.returned() {
+            Ok(b) => b,
+            Err(e) => {
+                noted(Some(trunc(&e.msg, 200)));
+                return None;
+            }
+        };
+        let done = self.funding.reopens();
+        let coin = back.iter().find_map(|c| {
+            let from = format!("{}:{}", str_or_empty(c.get("txid")), py_int(c.get("vout")).unwrap_or(-1));
+            let (_, peer, host) = channels.iter().find(|(f, p, h)| c["channel_txid"].as_str() == Some(f.as_str()) && c["peer"].as_str() == Some(p.as_str()) && !h.is_empty())?;
+            (py_int(c.get("sats")).unwrap_or(0) >= REOPEN_MIN_SATS && py_int(c.get("confirmations")).unwrap_or(0) >= 1
+                && !done.iter().any(|d| d["from"].as_str() == Some(from.as_str()))).then(|| (c.clone(), from, peer.clone(), host.clone()))
+        });
+        let Some((coin, from, peer, host)) = coin else {
+            noted(None);
+            return None;
+        };
+        if done.iter().filter(|d| py_int(d.get("ts")).unwrap_or(0) > now - 7 * 86_400).count() >= REOPEN_WEEK_MOST {
+            noted(Some("the connection closed again and again this week: the coins that came back stay on the Lightning node".into()));
+            return None;
+        }
+        let _c = sigaudit::context(Some("watcher"), Some("human:funding_order"));
+        let hosts = crate::ln_open::hosts(&host)?;
+        let _g = self.lock();
+        let mut failed = None;
+        if !hosts.iter().any(|h| node.connect(&peer, h).map_err(|e| failed = Some(e)).is_ok()) {
+            let why = failed.map(|e| trunc(&e.msg, 160)).unwrap_or_default();
+            noted(Some(format!("the other node could not be reached: {why}")));
+            return Some(json!({"reopen": {"waits": why}}));
+        }
+        let rate = crate::ln_open::open_fee_rate(&self.node.call("estimatesmartfee", json!([2])).unwrap_or(Value::Null));
+        let (txid, vout) = (str_or_empty(coin.get("txid")), py_int(coin.get("vout")).unwrap_or(0) as u32);
+        match node.open(&peer, &txid, vout, rate) {
+            Ok(funding_txid) => {
+                let kept = self.funding.add_reopen(json!({"from": from, "sats": coin["sats"], "peer": peer, "host": host, "funding_txid": funding_txid, "ts": now}));
+                noted(kept.err().map(|e| trunc(&e.msg, 200)));
+                self.engine.audit.append(json!({"type": "channel_reopen", "peer": peer, "host": host, "from": from, "sats": coin["sats"], "txid": funding_txid,
+                                                "ts": ts_value(self.now())}));
+                Some(json!({"reopen": {"opened": funding_txid, "from": from, "sats": coin["sats"]}}))
+            }
+            Err(e) => {
+                noted(Some(trunc(&e.msg, 200)));
+                Some(json!({"reopen": {"waits": trunc(&e.msg, 160)}}))
+            }
+        }
+    }
+
+    /// `channel_open`: one private channel to `peer` (at `host`), funded with the forwarded deposit `forward_txid`
+    /// and nothing else. Needs the human's signature over [`crate::approval::channel_open_message`], used once.
+    /// Only a coin this signer forwarded from the deposit address is spent, once it has a confirmation: its
+    /// funding is then proven by construction ([`crate::deposit`]).
+    fn channel_open_signed(&self, p: &Value) -> Value {
+        let g = |k: &str| str_or_empty(p.get(k)).trim().to_string();
+        let (peer, host, forward) = (g("peer").to_ascii_lowercase(), g("host"), g("forward_txid").to_ascii_lowercase());
+        let Some(expiry) = py_int(p.get("expiry")) else { return json!({"ok": false, "reason": "bad expiry"}) };
+        let Some(node) = &self.ln_open else {
+            return json!({"ok": false, "reason": self.ln_open_error.clone().unwrap_or_else(|| "the app has no key to open channels with".into())});
+        };
+        // the peer's addresses, tried in order: all of them are in the message the owner signs
+        let Some(hosts) = crate::ln_open::hosts(&host).filter(|_| crate::ln_open::valid_pubkey(&peer)) else {
+            return json!({"ok": false, "reason": "the peer is a node key (66 hex characters) and its address with a port (a few addresses, separated by commas, are tried in order)"});
+        };
+        let msg = crate::approval::channel_open_message(&peer, &host, &forward, expiry);
+        let sig = x2b(&str_or_empty(p.get("signature"))).unwrap_or_default();
+        if self.human_key().is_empty() || sig.is_empty() || !verify(&self.human_key(), &msg, &sig) {
+            return json!({"ok": false, "reason": "channel_open requires a valid human signature"});
+        }
+        if (expiry as f64) < self.now() {
+            return json!({"ok": false, "reason": "channel signature expired"});
+        }
+        self.channel_open_do(node.as_ref(), &peer, &host, &hosts, &forward, &|| self.check_sig(&msg, p, expiry))
+    }
+
+    /// What [`Self::channel_open_signed`] does once the owner's approval is known to be good; `spend` uses it up
+    /// once the peer has been reached, before the channel is asked for.
+    fn channel_open_do(&self, node: &dyn crate::ln_open::OpenBackend, peer: &str, host: &str, hosts: &[&str], forward: &str, spend: &dyn Fn() -> Option<Value>) -> Value {
+        let (peer, host, forward) = (peer.to_string(), host.to_string(), forward.to_string());
+        let Some(rec) = self.funding.forward(&forward) else {
+            return json!({"ok": false, "reason": "that is not a deposit this app forwarded: a channel is opened only from one"});
+        };
+        if rec.get("channel").is_some() {
+            return json!({"ok": false, "reason": "a channel was already opened from that deposit"});
+        }
+        match self.forward_confirmations(&forward) {
+            Some(c) if c >= 1 => {}
+            Some(_) => return json!({"ok": false, "reason": "the forwarded deposit has no confirmation yet: try again in a few minutes", "wait": true}),
+            None => return json!({"ok": false, "reason": "the forwarded deposit is not an unspent coin on your XBT node"}),
+        }
+        // nothing irreversible yet: a peer that cannot be reached leaves the signature unused
+        let mut failed = None;
+        let reached = hosts.iter().find(|h| match node.connect(&peer, h) {
+            Ok(()) => true,
+            Err(e) => {
+                failed = Some(e);
+                false
+            }
+        }).copied();
+        let Some(reached) = reached else {
+            let e = failed.unwrap_or_else(|| crate::err("ln_open", "no address"));
+            return crate::ln::node_said(json!({"ok": false, "retry": true, "reason": format!(
+                "your Lightning node could not reach that node at {} ({}). Nothing was opened: try again in a few minutes, or choose another node.",
+                hosts.join(" or "), trunc(&e.msg, 120))}), &e);
+        };
+        if let Some(d) = spend() {
+            return json!({"ok": false, "reason": d["reason"], "rule": d["rule"]});
+        }
+        let rate = crate::ln_open::open_fee_rate(&self.node.call("estimatesmartfee", json!([2])).unwrap_or(Value::Null));
+        let funding_txid = match node.open(&peer, &forward, 0, rate) {
+            Ok(t) => t,
+            // the other node's refusal is often a matter of seconds (it has not yet seen the block the deposit
+            // confirmed in): said in plain words, with its own message beside it as the node's word
+            Err(e) => return crate::ln::node_said(json!({"ok": false, "retry": true, "reason":
+                "the connection did not open this time. Nothing was opened and your sats are still on your Lightning node: wait a minute and approve again."}), &e),
+        };
+        let kept = self.funding.set_channel(&forward, &peer, &host, &funding_txid).err().map(|e| e.msg);
+        self.engine.audit.append(json!({"type": "channel_open", "peer": peer, "host": host, "from": forward, "sats": rec["sats"], "txid": funding_txid,
+                                        "ts": ts_value(self.now())}));
+        let mut out = json!({"ok": true, "peer": peer, "reached_at": reached, "funding_txid": funding_txid, "from": forward, "sats": rec["sats"]});
+        if let Some(e) = kept {
+            out["record_error"] = trunc(&e, 200).into();
+        }
+        out
     }
 
     fn sweep_hot_signed(&self, p: &Value) -> Value {
@@ -1005,6 +1534,24 @@ pub fn mine_blocks(node: &dyn Node, n: u64) -> Result<()> {
     node.call("generatetoaddress", json!([n, addr]))?;
     Ok(())
 }
+
+/// How far ahead a funding order may reach: a deposit that arrives later waits for a new approval.
+pub const ORDER_MAX_S: i64 = 7 * 86_400;
+/// How often the watcher looks for an ordered deposit in its first day, and after it: a scan of the node's coins
+/// can take minutes, so it is not run on every tick.
+pub const ORDER_SCAN_S: i64 = 300;
+pub const ORDER_SCAN_LATER_S: i64 = 3_600;
+/// How long the watcher waits between tries to open an ordered channel: the first ones soon (the other node is
+/// often a few seconds behind the block), then now and then.
+pub const ORDER_RETRY_S: i64 = 30;
+pub const ORDER_RETRY_LATER_S: i64 = 600;
+pub const ORDER_QUICK_TRIES: i64 = 20;
+/// How often the watcher looks for coins that came back from a closed channel.
+pub const REOPEN_LOOK_S: i64 = 600;
+/// The least that is worth a channel of its own.
+pub const REOPEN_MIN_SATS: i64 = 20_000;
+/// The most channels reopened from returned coins in seven days.
+pub const REOPEN_WEEK_MOST: usize = 3;
 
 impl Signer {
     /// Sleep until the next watcher tick; `true` when stopping.

@@ -269,7 +269,7 @@ pub const CHANNEL_KEYS: [&str; 7] = ["channel_expiry_blocks", "refund_enabled", 
     "close_fee_max_sats", "channel_rail"];
 
 /// Fields a running signer reads only at start: a `policy_set` records them and they apply on the next start.
-pub const RESTART_KEYS: [&str; 5] = ["anchor_interval_s", "anchor_required", "regtest_mine", "treasury_csv", "forward"];
+pub const RESTART_KEYS: [&str; 4] = ["anchor_required", "regtest_mine", "treasury_csv", "forward"];
 
 /// AGP-039: the checks a new policy.json must pass before a signer accepts it (the web UI's editor
 /// shows exactly these). `errors` refuse it: the engine's own parse errors first (`PolicyConfig::from_value`),
@@ -792,7 +792,20 @@ impl PolicyEngine {
         limit_in(&self.config(), rule)
     }
 
+    /// [`Self::evaluate`] for a payment the owner signed for by itself (the caller has checked the signature, which
+    /// names this payment and its most): the list of who may be paid and the largest single payment, with the human
+    /// threshold, are passed by that signature. The day's, the week's and the seller's sums hold, and the velocity.
+    pub fn evaluate_owner_signed(&self, payment: &Payment) -> Result<Decision> {
+        self.decide_with(payment, payment.amount_sats, true, false, false, false, true)
+    }
+
     fn decide(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool) -> Result<Decision> {
+        self.decide_with(payment, booked_sats, human, admitted, rental, dry, false)
+    }
+
+    /// `signed`: the owner signed for this very payment (see [`Self::evaluate_owner_signed`]).
+    #[allow(clippy::too_many_arguments)]
+    fn decide_with(&self, payment: &Payment, booked_sats: i64, human: bool, admitted: bool, rental: bool, dry: bool, signed: bool) -> Result<Decision> {
         let now = self.now();
         let p = payment.normalized(now);
         let cfg = &self.config();
@@ -828,13 +841,13 @@ impl PolicyEngine {
         if p.dest.is_empty() {
             return Ok(decide(Deny, "dest", "destination address required".into(), None, None));
         }
-        if !admitted && !allowlist.contains(&p.dest) {
+        if !admitted && !signed && !allowlist.contains(&p.dest) {
             return Ok(decide(Deny, "allowlist", format!("destination not on allowlist: {}", p.dest), None, None));
         }
         if rental {
             return Ok(decide(Allow, "ok", "inside the task's own limits (tickets.tasks.*.rental)".into(), None, None));
         }
-        if p.amount_sats > cfg.max_per_tx_sats {
+        if !signed && p.amount_sats > cfg.max_per_tx_sats {
             return Ok(decide(Deny, "max_per_tx", format!("{} sats exceeds max_per_tx {}", p.amount_sats, cfg.max_per_tx_sats), None, None));
         }
         // AGP-089: what this payment adds is the caller's or a seller's number; a sum that does not
@@ -849,7 +862,7 @@ impl PolicyEngine {
         // per-seller cap, max_sats and the wallet's day, week and counterparty sums below. Counting
         // its refills here would let a buyer have one ticket a seller per window. Ticket payments
         // still count in the window of every other payment to that seller.
-        if !admitted {
+        if !admitted && !signed {
             let split_sum = Self::spent(&ledger, cfg.split_window_s as f64, now, Some(&p.dest))?.saturating_add(booked_sats);
             // the split rule holds the window's sum to one of two settings: the one it was held to is its limit
             if split_sum > cfg.max_per_tx_sats {

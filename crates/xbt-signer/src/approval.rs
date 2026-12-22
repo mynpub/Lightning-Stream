@@ -33,6 +33,42 @@ pub fn sweep_message(hot_address: &str, dest: &str, amount_sats: i64, expiry: i6
     join(&[SWEEP_DOMAIN, hot_address.as_bytes(), dest.as_bytes(), amount_sats.to_string().as_bytes(), expiry.to_string().as_bytes()])
 }
 
+/// The first deposit's hop: a human sends everything at the box's deposit address to `dest`, an address of
+/// their own Lightning node.
+pub const DEPOSIT_DOMAIN: &[u8] = b"xbt-agentwallet-deposit-forward-v1";
+
+pub fn deposit_forward_message(deposit_address: &str, dest: &str, expiry: i64) -> Vec<u8> {
+    join(&[DEPOSIT_DOMAIN, deposit_address.as_bytes(), dest.as_bytes(), expiry.to_string().as_bytes()])
+}
+
+/// The first deposit and its channel in one approval: when coins arrive at the box's deposit address
+/// `deposit_address`, the signer sends them to `dest` (an address of the owner's Lightning node) and, once that
+/// has a confirmation, opens one channel to `peer` (reached at `host`) from it. Good for a deposit that arrives
+/// before `expiry`.
+pub const FUNDING_ORDER_DOMAIN: &[u8] = b"xbt-agentwallet-funding-order-v1";
+
+pub fn funding_order_message(deposit_address: &str, dest: &str, peer: &str, host: &str, expiry: i64) -> Vec<u8> {
+    join(&[FUNDING_ORDER_DOMAIN, deposit_address.as_bytes(), dest.as_bytes(), peer.as_bytes(), host.as_bytes(), expiry.to_string().as_bytes()])
+}
+
+/// Room to be paid: a human pays one invoice (by its payment hash) of a seller that opens a channel to this box for
+/// the fee, with `max_sats` the most the payment may cost, routing fee included. Signed for that one invoice, the
+/// payment is the owner's own: the list of who may be paid and the largest single payment do not hold it back; the
+/// day's, the week's and the seller's sums do.
+pub const LEASE_DOMAIN: &[u8] = b"xbt-agentwallet-lease-v1";
+
+pub fn lease_message(payment_hash: &str, max_sats: i64, expiry: i64) -> Vec<u8> {
+    join(&[LEASE_DOMAIN, payment_hash.as_bytes(), max_sats.to_string().as_bytes(), expiry.to_string().as_bytes()])
+}
+
+/// The first channel: a human opens one channel to the node `peer` (reached at `host`), funded with the
+/// forwarded deposit `forward_txid` and nothing else.
+pub const CHANNEL_DOMAIN: &[u8] = b"xbt-agentwallet-channel-open-v1";
+
+pub fn channel_open_message(peer: &str, host: &str, forward_txid: &str, expiry: i64) -> Vec<u8> {
+    join(&[CHANNEL_DOMAIN, peer.as_bytes(), host.as_bytes(), forward_txid.as_bytes(), expiry.to_string().as_bytes()])
+}
+
 /// AGP-039: replace the policy whose file hashes to `prev_sha256` by exactly `policy_text` (the bytes
 /// the signer writes), valid until `expiry`. Binding the previous hash stops a replay of an older change.
 pub fn policy_message(prev_sha256: &str, expiry: i64, policy_text: &str) -> Vec<u8> {

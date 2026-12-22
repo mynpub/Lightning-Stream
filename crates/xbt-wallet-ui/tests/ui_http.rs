@@ -33,11 +33,25 @@ fn start(policy_extra: Value, witness: bool, tweak: impl FnOnce(&mut Config)) ->
     start_on(Rig::new(policy_extra, witness), tweak)
 }
 
-/// The UI in front of this rig's signer.
+/// The UI in front of this rig's signer, with every page in the menu (as the owner sets it with the Advanced
+/// switch): most tests here are of those pages. [`start_fresh`] is the box as installed: the simple view.
 fn start_on(rig: Rig, tweak: impl FnOnce(&mut Config)) -> Box_ {
+    start_with(rig, tweak, true)
+}
+
+/// The UI as installed: no view chosen yet.
+fn start_fresh(rig: Rig, tweak: impl FnOnce(&mut Config)) -> Box_ {
+    start_with(rig, tweak, false)
+}
+
+fn start_with(rig: Rig, tweak: impl FnOnce(&mut Config), every_page: bool) -> Box_ {
     let sock_path = rig.dir.path().join("signer.sock");
     let sock = xbt_signer::server::spawn(rig.s.clone(), &sock_path, false).unwrap();
     let data = tempfile::tempdir().unwrap();
+    if every_page {
+        std::fs::create_dir_all(data.path().join("ui")).unwrap();
+        std::fs::write(data.path().join("ui").join(xbt_wallet_ui::prefs::FILE), r#"{"advanced": true, "seed_written": true}"#).unwrap();
+    }
     let mut cfg = Config::for_test(sock_path, data.path().join("ui"), "127.0.0.1:0");
     tweak(&mut cfg);
     let app = App::new(cfg).unwrap();
@@ -165,16 +179,17 @@ fn sig(m: &[u8]) -> String {
 
 // --- auth, sessions, CSRF, headers -------------------------------------------------------------------
 
-/// The rules the signer's market test runs on (`crates/xbt-signer/tests/ticket_pay.rs`, `mainnet_starter`).
+/// The starter rules on mainnet. The rental task is the one the signer's market test runs on (`crates/xbt-signer/tests/ticket_pay.rs`,
+/// `starter_rental`); that test keeps the earlier, tighter money limits (`mainnet_starter`), which these are all above.
 #[test]
 fn the_starter_rules_on_mainnet_are_those_the_signer_is_tested_at_market_with() {
     let p = xbt_wallet_ui::app::starter_policy("main");
     assert_eq!(p["tickets"]["tasks"]["hashrate"], json!({"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}));
-    for (k, v) in [("max_per_tx_sats", 2_000), ("daily_budget_sats", 25_000), ("weekly_budget_sats", 60_000), ("per_counterparty_cap_sats", 50_000),
-                   ("per_counterparty_daily_sats", 20_000), ("velocity_max", 60), ("velocity_window_s", 3600), ("human_threshold_sats", 1_000), ("split_window_s", 600)] {
+    for (k, v) in [("max_per_tx_sats", 500_000), ("daily_budget_sats", 5_000_000), ("weekly_budget_sats", 20_000_000), ("per_counterparty_cap_sats", 10_000_000),
+                   ("per_counterparty_daily_sats", 2_000_000), ("velocity_max", 60), ("velocity_window_s", 3600), ("human_threshold_sats", 500_000), ("split_window_s", 600)] {
         assert_eq!(p[k], json!(v), "{k}");
     }
-    assert_eq!(p["tickets"]["tasks"]["default"]["budget_sats"], 25_000);
+    assert_eq!(p["tickets"]["tasks"]["default"]["budget_sats"], 5_000_000);
     // the caps nest: one seller's day under the day's total and under its own week, and the day under the week
     let n = |k: &str| p[k].as_i64().unwrap();
     assert!(n("per_counterparty_daily_sats") <= n("daily_budget_sats") && n("per_counterparty_daily_sats") <= n("per_counterparty_cap_sats"));
@@ -492,17 +507,21 @@ fn the_policy_editor_shows_the_signer_s_errors_and_applies_a_signed_change_live(
     let r = br.post("/policy-apply", &[("csrf", &csrf), ("text", &text), ("prev_sha256", &sha), ("expiry", &exp), ("signature", &sig(&m))]);
     assert_eq!(br.flash_after(&r), "Policy applied; it is in force now.");
     assert_eq!(bx.rig.s.config().human_threshold_sats, 5000);
-    // JSON mode, with a restart-only key
+    // JSON mode, with a restart-only key; the sealing interval beside it takes effect at once (a real box asked for a restart)
     let cur = bx.rig.call("policy_get", json!({}));
     let mut p = cur["policy"].clone();
     p["anchor_interval_s"] = 30.into();
+    p["treasury_csv"] = (cur["policy"]["treasury_csv"].as_i64().unwrap_or(144) + 1).into();
     let prev = br.post("/policy", &[("csrf", &csrf), ("mode", "json"), ("json", &p.to_string())]).body;
     assert!(prev.contains("after restart"));
     let (text, sha, exp) = (field(&prev, "text"), field(&prev, "prev_sha256"), field(&prev, "expiry"));
     let r = br.post("/policy-apply", &[("csrf", &csrf), ("text", &text), ("prev_sha256", &sha), ("expiry", &exp),
                                         ("signature", &sig(&policy_message(&sha, exp.parse().unwrap(), &text)))]);
-    assert!(br.flash_after(&r).contains("waits for the app to restart (How often the records are sealed)"), "{}", br.flash_after(&r));
-    assert!(br.get("/policy").body.contains("waiting for the app to restart: How often the records are sealed"));
+    let said = br.flash_after(&r);
+    assert!(said.contains("waits for the app to restart (Treasury delay") && !said.contains("sealed"), "{said}");
+    let page = br.get("/policy").body;
+    assert!(page.contains("waiting for the app to restart: Treasury delay") && !page.contains("restart: How often the records are sealed"), "{page}");
+    assert_eq!(bx.rig.s.anchor.interval_s(), 30.0);
     assert!(br.post("/policy", &[("csrf", &csrf), ("mode", "json"), ("json", "{nope")]).body.contains("policy.json: key must be a string"));
     // the template
     assert!(br.get("/policy?template=starter").body.contains("name=\"f_max_per_tx_sats\" value=\"100000\""));
@@ -565,17 +584,17 @@ fn the_stream_tickets_budget_is_a_field_and_is_signed_as_typed() {
 #[test]
 fn the_mainnet_starter_rules_set_the_node_s_exposure_cap_from_what_it_holds() {
     use xbt_wallet_ui::app::{starter_exposure_cap, starter_policy, starter_policy_for, STARTER_EXPOSURE_CAP_SATS};
-    // 0.2.3: a node of ordinary size (287,070 sats in 0.2.1's hands-on run) is not refused at the first payment
-    assert_eq!(STARTER_EXPOSURE_CAP_SATS, 1_000_000);
+    // the rules are set before the first deposit: a deposit of any size a channel takes (10 XBT) is not refused at its first payment
+    assert_eq!(STARTER_EXPOSURE_CAP_SATS, 1_000_000_000);
     // twice what the channels hold, rounded up to 10,000, never below the least cap
-    for (held, cap) in [(0, 1_000_000), (287_070, 1_000_000), (500_000, 1_000_000), (500_001, 1_010_000), (700_000, 1_400_000), (-5, 1_000_000),
+    for (held, cap) in [(0, 1_000_000_000), (287_070, 1_000_000_000), (500_000_000, 1_000_000_000), (500_000_001, 1_000_010_000), (700_000_000, 1_400_000_000), (-5, 1_000_000_000),
                         (i64::MAX, i64::MAX / 10_000 * 10_000)] {
         assert_eq!(starter_exposure_cap(held), cap, "held {held}");
     }
     let m = starter_policy("main");
     // the Lightning section the signer's mainnet readiness test signs (xbt-signer tests/ln_rail.rs), with the starter's least cap
-    assert_eq!(m["ln"], json!({"enabled": true, "split_height": xbt_wallet_ui::app::MAINNET_SPLIT_HEIGHT, "exposure_cap_sats": 1_000_000}));
-    assert_eq!(starter_policy_for("main", Some(700_000))["ln"]["exposure_cap_sats"], json!(1_400_000));
+    assert_eq!(m["ln"], json!({"enabled": true, "split_height": xbt_wallet_ui::app::MAINNET_SPLIT_HEIGHT, "exposure_cap_sats": 1_000_000_000}));
+    assert_eq!(starter_policy_for("main", Some(700_000_000))["ln"]["exposure_cap_sats"], json!(1_400_000_000i64));
     // off mainnet the signer needs no cap: none is set
     assert!(starter_policy_for("regtest", Some(70_000))["ln"].get("exposure_cap_sats").is_none());
     assert!(xbt_signer::policy::validate_policy(&m).0.is_empty(), "{m}");
@@ -739,6 +758,126 @@ fn editing_one_rule_keeps_every_section_the_form_does_not_show() {
     let p = bx.rig.call("policy_get", json!({}))["policy"].clone();
     assert_eq!(p["ln"]["max_fee_ppm"], 4000, "{p}");
     assert_eq!(p["tickets"]["tasks"]["films"]["budget_sats"], 700, "{p}");
+}
+
+/// A real box lost its browser key and needed a hand fix. Behind the box's own login, Keys asks for a reset that
+/// waits a day; every page says so, with a Cancel. Without that login, no reset is offered in the browser.
+#[test]
+fn a_lost_key_is_reset_after_a_day_from_keys_behind_the_box_login_and_every_page_can_cancel_it() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |_| {});
+    let mut br = logged_in(&bx);
+    assert!(!br.get("/keys").body.contains("id=\"lost-key\""), "no box login in front: no reset in the browser");
+    assert_ne!(br.act("/keys", "/approval-reset", &[("sure", "1")]).location(), "./keys");
+    assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+    let bx = start(json!({}), true, |c| c.behind_box_login = true);
+    let mut br = logged_in(&bx);
+    let keys = br.get("/keys").body;
+    assert!(keys.contains("id=\"lost-key\"") && keys.contains("one day"), "{keys}");
+    let r = br.act("/keys", "/approval-reset", &[("sure", "1")]);
+    assert!(br.flash_after(&r).contains("takes effect in one day"));
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("id=\"key-reset\"") && wallet.contains("./approval-reset-cancel"), "{wallet}");
+    assert!(!br.get("/keys").body.contains("id=\"lost-key\""), "asked once");
+    let r = br.act("/wallet", "/approval-reset-cancel", &[]);
+    assert!(br.flash_after(&r).contains("Reset cancelled"));
+    assert!(!br.get("/wallet").body.contains("id=\"key-reset\""));
+    assert!(bx.rig.call("pin_status", json!({}))["key_reset"].is_null());
+}
+
+/// The simple view's rollout: an owner who approves with a key in the browser is offered the PIN on the Wallet
+/// page, and not once the PIN approves.
+#[test]
+fn a_browser_key_owner_is_offered_the_pin_in_the_simple_view() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start_fresh(Rig::new(json!({}), false), |_| {});
+    let mut br = logged_in(&bx);
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("id=\"pin-offer\"") && wallet.contains("./keys#pin"), "{wallet}");
+    br.act("/wallet", "/advanced", &[("on", "1")]);
+    assert!(!br.get("/wallet").body.contains("id=\"pin-offer\""), "every page: the owner chose, no nudge");
+}
+
+/// A real-box run: the Setup page of the simple view offered only a key in the browser, and the PIN waited on Keys.
+#[test]
+fn the_simple_setup_offers_a_pin_first_and_returns_to_setup_with_the_step_done() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = Rig::new(json!({"human_pubkey": ""}), true);
+    let code_file = rig.root.join(".run/enroll-code");
+    let bx = start_on(rig, |c| c.enroll_code_file = Some(code_file.clone()));
+    let mut br = logged_in(&bx);
+    // every page in the menu: the browser key leads, the PIN is the other way
+    br.act("/wallet", "/advanced", &[("on", "1")]);
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("id=\"keygen\"") && setup.contains("Or approve with a PIN instead") && setup.contains("./pin-set"), "{setup}");
+    // the simple view: the PIN leads, the browser key is the other way
+    br.act("/wallet", "/advanced", &[("on", "0")]);
+    let setup = br.get("/setup").body;
+    let pin = setup.find("action=\"./pin-set\"").expect("a PIN form on Setup");
+    let key = setup.find("Or keep the approval key in this browser instead").expect("the browser key as the other way");
+    assert!(pin < key && setup.contains("name=\"back\" value=\"setup\""), "{setup}");
+    let pin_form = &setup[pin..pin + setup[pin..].find("</form>").unwrap()];
+    assert!(!pin_form.contains("name=\"code\""), "the code is read from its file on the box, not asked for: {pin_form}");
+    let r = br.act("/setup", "/pin-set", &[("back", "setup"), ("new_pin", "4821"), ("new_pin2", "4821")]);
+    assert_eq!(r.location(), "./setup");
+    assert!(br.flash_after(&r).contains("PIN set"));
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("Setup: 1 of") && setup.contains("Your PIN approves") && !setup.contains("./pin-set\""), "{setup}");
+    // the simple view counts three steps: the app's own backup is offered, not asked for
+    assert!(setup.contains("Setup: 1 of 3 done.") && setup.contains("id=\"backup-optional\"") && !setup.contains("<h2>A backup</h2>"), "{setup}");
+    assert_eq!(bx.rig.call("pin_status", json!({}))["enrolled"], true);
+}
+
+/// Room to be paid: a quote the box holds is paid by a form the owner approves, signed for that invoice and its most
+/// (the fee and room for the routing fee), so the rules' largest single payment and list of shops do not hold it back.
+/// A press with no approval pays nothing and drops the quote: an approval is good once.
+#[test]
+fn the_lease_card_asks_the_owners_approval_for_its_one_payment() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |c| {
+        c.sell = true;
+        c.lease_shop = Some("npub1kqdrfmfg6mg52sy3ehu4vv7m3fjpa0830rhjdmvqrf09u3t3724q8cwr6a".into());
+    });
+    let mut br = logged_in(&bx);
+    let sell = br.get("/sell").body;
+    assert!(sell.contains("id=\"lease\"") && sell.contains("See the price") && !sell.contains("data-sign=\"lease\""), "{sell}");
+    let exp = xbt_wallet_ui::now() + 600;
+    let hash = "7e".repeat(32);
+    std::fs::write(bx.data.path().join("ui").join(xbt_wallet_ui::lease::FILE),
+        json!({"invoice": "lnbc1notreal", "payment_hash": hash, "fee_sats": 5000, "size_sats": 500000, "expires": exp, "state": "quoted"}).to_string()).unwrap();
+    let sell = br.get("/sell").body;
+    assert!(sell.contains("data-sign=\"lease\"") && sell.contains("name=\"action\" value=\"pay\"") && sell.contains(&format!("name=\"payment_hash\" value=\"{hash}\""))
+            && sell.contains("name=\"max_sats\" value=\"5100\"") && sell.contains(&format!("name=\"expiry\" value=\"{exp}\""))
+            && sell.contains("Pay 5,000 sats and open it") && sell.contains("at most 5,100 sats"), "{sell}");
+    // no approval with the press: nothing is paid, and the quote goes
+    let r = br.act("/sell", "/lease", &[("action", "pay"), ("signature", "")]);
+    assert_eq!(r.location(), "./sell#lease");
+    let said = br.flash_after(&r);
+    assert!(said.contains("Nothing was paid") && said.contains("See the price again"), "{said}");
+    assert!(!bx.data.path().join("ui").join(xbt_wallet_ui::lease::FILE).exists());
+}
+
+/// The first run in the simple view is one press: the PIN form shows the starter limits, and setting the PIN signs
+/// them with it, so the owner never opens the page of rules. Rules that pay already are left as they are.
+#[test]
+fn the_first_pin_also_puts_the_starter_limits_in_force() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = Rig::new(json!({"human_pubkey": "", "ln": {"enabled": false}}), true);
+    let code_file = rig.root.join(".run/enroll-code");
+    let bx = start_on(rig, |c| c.enroll_code_file = Some(code_file.clone()));
+    let mut br = logged_in(&bx);
+    br.act("/wallet", "/advanced", &[("on", "0")]);
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("id=\"first-limits\"") && setup.contains("name=\"starter\" value=\"1\"") && setup.contains("Set my PIN and these limits"), "{setup}");
+    assert!(setup.contains("Setup: 0 of 3 done."), "{setup}");
+    let r = br.act("/setup", "/pin-set", &[("back", "setup"), ("starter", "1"), ("new_pin", "4821"), ("new_pin2", "4821")]);
+    assert_eq!(r.location(), "./setup");
+    let said = br.flash_after(&r);
+    assert!(said.contains("PIN set, and your starting limits are in force"), "{said}");
+    let pol = bx.rig.call("policy_get", json!({}));
+    assert_eq!(pol["policy"]["ln"]["enabled"], true, "{pol}");
+    let setup = br.get("/setup").body;
+    assert!(setup.contains("Your PIN approves") && !setup.contains("id=\"first-limits\""), "{setup}");
 }
 
 #[test]
@@ -1045,8 +1184,8 @@ fn the_starter_policy_turns_the_rail_and_tickets_on_and_is_low_on_mainnet() {
     assert!(t["ln"].get("split_height").is_none());
     let m = xbt_wallet_ui::app::starter_policy("main");
     assert_eq!(m["ln"]["split_height"], json!(xbt_wallet_ui::app::MAINNET_SPLIT_HEIGHT));
-    assert!(m["max_per_tx_sats"].as_i64().unwrap() <= 2000 && m["daily_budget_sats"].as_i64().unwrap() <= 25_000);
-    assert!(m["tickets"]["tasks"]["default"]["budget_sats"].as_i64().unwrap() <= 25_000);
+    assert!(m["max_per_tx_sats"].as_i64().unwrap() <= 500_000 && m["daily_budget_sats"].as_i64().unwrap() <= 5_000_000);
+    assert!(m["tickets"]["tasks"]["default"]["budget_sats"].as_i64().unwrap() <= 5_000_000);
     // renting miners pays under its own task: there from the start, and only to listed sellers. On mainnet it's a rental
     // task (Mike's decision for 0.2.0): a budget of 200,000 sat, tickets of at most 10,000 sat, 600 sends an hour
     assert_eq!(m["tickets"]["tasks"]["hashrate"], json!({"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}));
@@ -3452,13 +3591,16 @@ fn a_node_the_box_connected_by_itself_needs_no_key_and_a_disconnect_stays() {
                                                  rail_dir: Some(dir.clone()), gw_dir: None };
     let rail = mac(&[("info", &["read"]), ("offchain", &["read", "write"]), ("onchain", &["read"])]);
     let made = xbt_wallet_ui::node_keys::make_keys(&s, &mut |_, _| Ok(hex::decode(&rail).unwrap())).unwrap();
-    assert_eq!(made.made, vec!["rail.macaroon"]);
+    // a new install: the key to open the first connection with comes with the first rail key
+    assert_eq!(made.made, vec!["open.macaroon", "rail.macaroon"]);
     let b = start(json!({}), false, |c| {
         c.ln.dir = dir.clone();
         c.ln.rest = Some("https://10.21.21.66:8180".into());
     });
     let mut br = logged_in(&b);
     let page = br.get("/lightning").body;
+    assert!(page.contains("Key to open your first connection") && page.contains("address:write"), "{page}");
+    assert!(page.contains("The app also holds a second key"), "the page that says the first key opens no channel says there is a second: {page}");
     assert!(page.contains("connected by itself") && page.contains("made by the app") && page.contains("root key id "), "{page}");
     assert!(page.contains("Advanced: use a key of your own instead") && !page.contains(&rail), "{page}");
     assert!(page.contains("Before you uninstall") && page.contains("deletemacaroonid"), "{page}");
@@ -3473,7 +3615,7 @@ fn a_node_the_box_connected_by_itself_needs_no_key_and_a_disconnect_stays() {
     assert!(br.flash_after(&r).contains("removed"));
     // the next start makes nothing: the node is not even asked
     assert!(xbt_wallet_ui::node_keys::run(&s).unwrap().made.is_empty());
-    assert!(!dir.join("rail.macaroon").exists());
+    assert!(!dir.join("rail.macaroon").exists() && !dir.join("open.macaroon").exists(), "both keys leave the box");
     assert!(br.get("/lightning").body.contains("Not connected"));
 }
 
@@ -3736,6 +3878,33 @@ fn the_boxs_login_proxy_needs_no_app_password_and_other_peers_still_do() {
     assert!(br.cookie.is_empty(), "no session for a peer that is not the proxy");
 }
 
+/// A node image: the box's login proxy shows the app a secret only the two of them read. A request with it is
+/// the owner's, with no app password and no first-run code; one without it, or with another, still needs them.
+#[test]
+fn the_proxys_secret_is_the_owner_and_a_request_without_it_is_not() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let token = tempfile::NamedTempFile::new().unwrap();
+    let secret = "5f".repeat(32);
+    std::fs::write(token.path(), format!("{secret}\n")).unwrap();
+    let path = token.path().to_path_buf();
+    let b = start(json!({}), false, move |c| c.proxy_login_token_file = Some(path));
+    let mut br = B::new(&b.base);
+    let r = br.send("GET", "/wallet?x=1", None, &[("X-XBT-Proxy-Login", &secret)]);
+    assert_eq!((r.status, r.location()), (303, "./wallet?x=1"), "{}", r.body);
+    assert!(!br.cookie.is_empty(), "a session is made at once");
+    let page = br.send("GET", "/keys", None, &[("X-XBT-Proxy-Login", &secret)]);
+    assert!(page.status == 200 && page.body.contains("id=\"lost-key\""), "the box's login is in front: a lost key can be reset: {}", page.body);
+    for bad in ["", "short", &"5e".repeat(32)] {
+        let mut other = B::new(&b.base);
+        let r = other.send("GET", "/wallet", None, &[("X-XBT-Proxy-Login", bad)]);
+        assert!(r.status != 200 && other.cookie.is_empty(), "{bad:?}: {} {}", r.status, r.body);
+    }
+    // an empty or missing secret file lets nobody in
+    std::fs::write(token.path(), "").unwrap();
+    let mut other = B::new(&b.base);
+    assert!(other.send("GET", "/wallet", None, &[("X-XBT-Proxy-Login", "")]).status != 200 && other.cookie.is_empty());
+}
+
 /// The box hands the setup page the signer's one-time code: the owner types nothing from a log.
 #[test]
 fn the_enrolment_code_the_box_gives_is_filled_in() {
@@ -3889,8 +4058,8 @@ fn on_mainnet_the_rules_page_suggests_the_node_s_limit_and_never_prefills_the_si
     let mut br = logged_in(&bx);
     let page = br.get("/policy").body;
     assert!(!page.contains("Paying is not turned on yet"), "paying is on: the rules in force are edited");
-    assert!(page.contains("Your Lightning node needs a limit before the app can pay through it: <span class=\"money\">1,000,000 sats"), "{page}");
-    assert!(page.contains("name=\"f_ln_exposure_cap_sats\" value=\"1000000\""), "{page}");
+    assert!(page.contains("Your Lightning node needs a limit before the app can pay through it: <span class=\"money\">1,000,000,000 sats"), "{page}");
+    assert!(page.contains("name=\"f_ln_exposure_cap_sats\" value=\"1000000000\""), "{page}");
     assert!(page.contains("the safe starter values are filled in below instead of the signer&#39;s built-in ones")
             || page.contains("the safe starter values are filled in below instead of the signer's built-in ones"), "{page}");
     let starter = xbt_wallet_ui::app::starter_policy("main");
@@ -3905,7 +4074,7 @@ fn on_mainnet_the_rules_page_suggests_the_node_s_limit_and_never_prefills_the_si
     let prev = br.post("/policy", &f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>()).body;
     let signed: Value = serde_json::from_str(&field(&prev, "text")).unwrap();
     assert_eq!((signed["ln"]["enabled"].clone(), signed["ln"]["exposure_cap_sats"].clone(), signed["max_per_tx_sats"].clone()),
-               (json!(true), json!(1000000), starter["max_per_tx_sats"].clone()), "{signed}");
+               (json!(true), json!(1000000000), starter["max_per_tx_sats"].clone()), "{signed}");
 }
 
 /// A seller that charged a call past its limit is said at the top of the wallet page, with the
@@ -6283,4 +6452,385 @@ fn the_wallet_and_the_rules_name_shops_say_what_was_paid_and_the_credit_left() {
     let rules = unescape(&br.get("/policy").body);
     let who = &rules[rules.find("id=\"sellers\"").unwrap()..];
     assert!(who.contains("Lightning node of Alpha films") && !who.contains("A coin address"), "{who}");
+}
+
+/// The simple view: the menu is Wallet, Shops, Limits, Activity (also as a bar at the bottom of a phone), every other page
+/// keeps its address, and Advanced puts today's menu back. The choice is the box's: another browser sees it too.
+///
+/// FAILS before: no `/advanced`, no `/activity`; the menu had no short form.
+#[test]
+fn the_simple_view_has_four_entries_and_advanced_puts_every_page_back() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    // as installed: the simple view, for everyone (the rollout's rule), with the switch to every page
+    let fresh = start_fresh(Rig::new(json!({}), false), |c| c.sell = true);
+    let mut fb = logged_in(&fresh);
+    let home = fb.get("/wallet").body;
+    let menu = &home[home.find("id=\"site-nav\"").unwrap()..home.find("</header>").unwrap()];
+    assert!(!menu.contains(">Sell<") && home.contains("class=\"bottom-bar\""), "{menu}");
+    let bx = start(json!({}), false, |c| c.sell = true);
+    let mut br = logged_in(&bx);
+    let menu_of = |page: &str| page[page.find("id=\"site-nav\"").unwrap()..page.find("</header>").unwrap()].to_string();
+    // with every page chosen, the switch offers the simple view
+    let before = menu_of(&br.get("/browse").body);
+    assert!(before.contains(">Buy<") && before.contains(">Sell<") && before.contains(">Simple view</button>"), "{before}");
+    assert!(!br.get("/browse").body.contains("class=\"bottom-bar\""));
+
+    let r = br.act("/browse", "/advanced", &[("on", "0")]);
+    assert_eq!((r.status, r.location()), (303, "./wallet"), "{}", r.body);
+    let wallet = br.get("/wallet").body;
+    let menu = menu_of(&wallet);
+    for (href, label) in [("./wallet", "Wallet"), ("./browse", "Shops"), ("./limits", "Limits"), ("./activity", "Activity")] {
+        assert!(menu.contains(&format!("<a href=\"{href}\"")) && menu.contains(&format!(">{label}")), "{label} in the menu: {menu}");
+    }
+    assert!(!menu.contains(">Sell<") && !menu.contains(">Settings<") && !menu.contains(">Buy<"), "{menu}");
+    assert!(menu.contains(">Advanced</button>"), "{menu}");
+    assert!(wallet.contains("<body class=\"simple\">") && wallet.contains("<nav class=\"bottom-bar\""), "the bar at the bottom");
+    assert!(wallet.contains("href=\"./activity\"") && !wallet.contains("<h2>Recent activity</h2>"), "the list of payments has its own page");
+    assert!(wallet.contains("Can send now") && !wallet.contains("XBT on chain"), "what can be spent, without the coins on chain");
+    // Activity is a page, marked in the menu; the pages out of the menu still open
+    let activity = br.get("/activity");
+    assert_eq!(activity.status, 200);
+    assert!(activity.body.contains("<h1>Activity</h1>") && menu_of(&activity.body).contains("<a href=\"./activity\" aria-current=\"page\">Activity"), "{}", activity.body);
+    assert_eq!(br.get("/sell").status, 200);
+    assert_eq!(br.get("/setup").status, 200);
+    // the box's choice, not this browser's
+    let mut other = B::new(&bx.base);
+    assert_eq!(other.post("/login", &[("password", PW)]).status, 303);
+    assert!(other.get("/wallet").body.contains("<body class=\"simple\">"));
+    // without the CSRF token nothing changes
+    assert_ne!(br.post("/advanced", &[("on", "1")]).status, 303);
+    assert!(br.get("/wallet").body.contains("<body class=\"simple\">"));
+
+    let r = br.act("/wallet", "/advanced", &[("on", "1")]);
+    assert_eq!((r.status, r.location()), (303, "./"), "{}", r.body);
+    let wallet = br.get("/wallet").body;
+    assert!(menu_of(&wallet).contains(">Sell<") && wallet.contains("<h2>Recent activity</h2>") && !wallet.contains("bottom-bar"), "today's pages, unchanged");
+}
+
+/// A shop kept as a favorite is first on Browse and under the balance of the simple view's Wallet; removing it takes it away.
+///
+/// FAILS before: no `/favorite`.
+#[test]
+fn a_favorite_shop_is_on_the_wallet_page_and_first_on_browse() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("services.json");
+    std::fs::write(&path, format!(r#"[
+        {{"name": "Zebra files", "kind": "files", "seller": "https://files.example", "price_text": "5 sat a file",
+         "items": [{{"title": "notes", "year": 2020, "url": "{NOTES}", "credit": "CC0"}}]}},
+        {{"name": "Alpha films", "kind": "video", "seller": "https://stream.lazarus-xbt.xyz", "price_text": "20 sat a MiB",
+         "items": [{{"title": "Big Buck Bunny", "year": 2008, "url": "{FILM}", "credit": "(c) Blender Foundation, CC BY 3.0"}}]}}
+    ]"#)).unwrap();
+    let bx = start(json!({}), false, |c| c.services_file = Some(path.clone()));
+    let mut br = logged_in(&bx);
+    assert!(!br.get("/browse").body.contains("<h2>Favorites</h2>"));
+    let service = "/service?seller=https%3A%2F%2Ffiles.example&name=Zebra%20files";
+    let page = br.get(service).body;
+    assert!(page.contains("Add this shop to your favorites"), "{page}");
+    let back = unescape(&field(&page[page.find("action=\"./favorite\"").unwrap()..], "back"));
+    let r = br.act(service, "/favorite", &[("seller", "https://files.example"), ("on", "1"), ("back", &back)]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(r.location().starts_with("./service?seller="), "back to the service: {}", r.location());
+    assert!(br.get(service).body.contains("In your favorites: remove"));
+    let browse = br.get("/browse").body;
+    let favs = &browse[browse.find("<h2>Favorites</h2>").expect("favorites on Browse")..];
+    let favs = &favs[..favs.find("</div>").unwrap()];
+    assert!(favs.contains("Zebra files") && !favs.contains("Alpha films"), "{favs}");
+    // the simple view's Wallet has them under the balance
+    br.act("/browse", "/advanced", &[("on", "0")]);
+    let wallet = br.get("/wallet").body;
+    assert!(wallet.contains("<h2>Favorites</h2>") && wallet.contains("Zebra files"), "{wallet}");
+    // somewhere else to go back to is not followed; something that is no shop is refused
+    let r = br.act("/browse", "/favorite", &[("seller", "https://files.example"), ("on", "0"), ("back", "https://elsewhere.example/")]);
+    assert_eq!((r.status, r.location()), (303, "./browse"));
+    assert!(!br.get("/wallet").body.contains("<h2>Favorites</h2>"));
+    let r = br.act("/browse", "/favorite", &[("seller", "not a shop"), ("on", "1")]);
+    assert!(br.flash_after(&r).contains("not a shop"), "refused in words");
+}
+
+/// Limits: three sliders over plain amounts. Moving one leads to the same review a change on the Spending rules page gets,
+/// naming only that limit; pressing the button with nothing moved changes nothing; a week is never left under a day.
+///
+/// FAILS before: no `/limits`.
+#[test]
+fn the_limits_page_changes_a_limit_with_a_slider_through_the_usual_review() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({"ln": {"enabled": true}, "daily_budget_sats": 7000, "weekly_budget_sats": 20000, "per_counterparty_daily_sats": 5000}), false, |_| {});
+    let mut br = logged_in(&bx);
+    let page = br.get("/limits").body;
+    assert!(page.contains("<h1>Limits</h1>") && page.matches("type=\"range\"").count() == 4, "{page}");
+    // 7,000 is no stop of the slider: it is one here, where the slider stands
+    assert!(page.contains("name=\"daily_budget_sats\" min=\"0\" max=\"15\" step=\"1\" value=\"3\" data-steps=\"1000,2000,5000,7000,10000,"), "{page}");
+    assert!(page.contains("Now: 7,000 sats"), "{page}");
+    let same = [("daily_budget_sats", "3"), ("cur_daily_budget_sats", "7000"), ("weekly_budget_sats", "4"), ("cur_weekly_budget_sats", "20000"),
+                ("per_counterparty_daily_sats", "2"), ("cur_per_counterparty_daily_sats", "5000")];
+    let r = br.act("/limits", "/limits", &same);
+    assert!(r.status == 200 && r.body.contains("No change."), "nothing moved, nothing to sign: {}", r.body);
+    // the day's limit to 50,000 (stop 6): the week's follows it up, and the review says both
+    let mut moved = same;
+    moved[0].1 = "6";
+    let r = br.act("/limits", "/limits", &moved);
+    let body = unescape(&r.body);
+    assert!(r.status == 200 && body.contains("Check the change") && !body.contains("No change."), "{body}");
+    assert!(body.contains("50,000") || body.contains("50000"), "the new limit is in the review: {body}");
+    // signed, it is in force, and the owner is back on Limits, not on the whole form of rules
+    assert_eq!(field(&r.body, "back"), "./limits");
+    assert!(r.body.contains("<a href=\"./limits\">Cancel</a>"), "{}", r.body);
+    let (text, prev, exp) = (field(&r.body, "text"), field(&r.body, "prev_sha256"), field(&r.body, "expiry"));
+    let signed = sig(&policy_message(&prev, exp.parse().unwrap(), &text));
+    let done = br.act("/limits", "/policy-apply", &[("text", &text), ("prev_sha256", &prev), ("expiry", &exp), ("signature", &signed), ("back", "./limits")]);
+    assert_eq!((done.status, done.location()), (303, "./limits"), "{}", done.body);
+    assert!(br.get("/limits").body.contains("Now: 50,000 sats"), "the day's limit is 50,000 now");
+    let now = [("daily_budget_sats", "5"), ("cur_daily_budget_sats", "50000"), ("weekly_budget_sats", "5"), ("cur_weekly_budget_sats", "50000"),
+               ("per_counterparty_daily_sats", "2"), ("cur_per_counterparty_daily_sats", "5000")];
+    assert!(br.act("/limits", "/limits", &now).body.contains("No change."), "the rules as they are now");
+    let mut wild = now;
+    wild[0].1 = "99";
+    assert!(br.act("/limits", "/limits", &wild).body.contains("No change."));
+}
+
+/// Limits on a box whose rules were signed small: raising one payment and the day also raises the rules behind them
+/// that would stop the new limits (when the app asks first, one shop's total, the day's tickets, the node's cap),
+/// and the review names each. The standing note on the rental task is not shown: no slider touches it.
+///
+/// FAILS before: the day went to 5,000,000 behind a 2,000-sat payment limit and a 1,000,000-sat node cap.
+#[test]
+fn raising_a_limit_raises_the_rules_behind_it_and_says_so() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({"ln": {"enabled": true, "exposure_cap_sats": 1_000_000}, "max_per_tx_sats": 2000, "daily_budget_sats": 20_000, "weekly_budget_sats": 50_000,
+        "per_counterparty_daily_sats": 20_000, "per_counterparty_cap_sats": 50_000, "human_threshold_sats": 1000, "hot_balance_cap_sats": 50_000,
+        "tickets": {"enabled": true, "tasks": {"default": {"budget_sats": 20_000}, "hashrate": {"budget_sats": 200_000, "rental": {"max_ticket_sats": 10_000, "max_sends_per_hour": 600}}}}}), false, |_| {});
+    let mut br = logged_in(&bx);
+    let page = br.get("/limits").body;
+    assert!(page.contains("<span class=\"limit-title\">One payment</span>") && page.contains("name=\"max_per_tx_sats\""), "{page}");
+    // one payment to 500,000 (stop 8), the day to 5,000,000 (11), the week to 20,000,000 (13), one shop to 2,000,000 (10)
+    let r = br.act("/limits", "/limits", &[("max_per_tx_sats", "8"), ("cur_max_per_tx_sats", "2000"), ("daily_budget_sats", "11"), ("cur_daily_budget_sats", "20000"),
+        ("weekly_budget_sats", "13"), ("cur_weekly_budget_sats", "50000"), ("per_counterparty_daily_sats", "10"), ("cur_per_counterparty_daily_sats", "20000")]);
+    assert!(r.status == 200 && !r.body.contains("this task's payments are outside") && !r.body.contains("this task&#39;s payments are outside"), "{}", r.body);
+    let p: Value = serde_json::from_str(&field(&r.body, "text")).unwrap();
+    for (k, v) in [("max_per_tx_sats", 500_000i64), ("daily_budget_sats", 5_000_000), ("weekly_budget_sats", 20_000_000), ("per_counterparty_daily_sats", 2_000_000),
+                   ("human_threshold_sats", 500_000), ("per_counterparty_cap_sats", 8_000_000), ("hot_balance_cap_sats", 5_000_000)] {
+        assert_eq!(p[k], json!(v), "{k}: {p}");
+    }
+    assert_eq!((p["ln"]["exposure_cap_sats"].clone(), p["tickets"]["tasks"]["default"]["budget_sats"].clone(), p["tickets"]["tasks"]["hashrate"]["budget_sats"].clone()),
+               (json!(1_000_000_000i64), json!(5_000_000), json!(200_000)), "{p}");
+    // lowering a limit lowers nothing behind it (the node's cap still goes to what a channel can hold: under it, every payment is refused)
+    let r = br.act("/limits", "/limits", &[("max_per_tx_sats", "0"), ("cur_max_per_tx_sats", "2000"), ("daily_budget_sats", "4"), ("cur_daily_budget_sats", "20000"),
+        ("weekly_budget_sats", "5"), ("cur_weekly_budget_sats", "50000"), ("per_counterparty_daily_sats", "4"), ("cur_per_counterparty_daily_sats", "20000")]);
+    let p: Value = serde_json::from_str(&field(&r.body, "text")).unwrap();
+    assert_eq!((p["max_per_tx_sats"].clone(), p["human_threshold_sats"].clone(), p["ln"]["exposure_cap_sats"].clone(), p["per_counterparty_cap_sats"].clone()),
+               (json!(1000), json!(1000), json!(1_000_000_000i64), json!(50_000)), "{p}");
+}
+
+/// Allowing a shop in the simple view is one sheet: the change to approve (the shop on the list, tied to its node), not the
+/// whole form of rules. The full view opens the form as before, and so does a box whose paying is not on yet.
+///
+/// FAILS before: the simple view opened the whole Spending rules form.
+#[test]
+fn allowing_a_shop_in_the_simple_view_is_one_sheet_to_approve() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({"ln": {"enabled": true}}), false, |_| {});
+    let mut br = logged_in(&bx);
+    let allow = format!("/policy?allow=https%3A%2F%2Fnew-shop.example&node=02{}", "ab".repeat(32));
+    let full = unescape(&br.get(&allow).body);
+    assert!(full.contains("Allow new-shop.example to be paid") && !full.contains("Check the change"), "the full view: the form, with the shop filled in");
+    br.act("/browse", "/advanced", &[("on", "0")]);
+    let sheet = unescape(&br.get(&allow).body);
+    assert!(sheet.contains("Check the change") && sheet.contains("new-shop.example") && !sheet.contains("No change."), "{sheet}");
+    assert!(!sheet.contains("Start from the safe starter rules"), "not the whole form: {sheet}");
+    // a node that is no node: the form, which says nothing is added
+    let odd = unescape(&br.get("/policy?allow=https%3A%2F%2Fnew-shop.example&node=xyz").body);
+    assert!(!odd.contains("Check the change"), "{odd}");
+}
+
+/// Add money: the box's deposit address, the deposit once the node has it, and the approval that moves it to the
+/// owner's Lightning node. The message the page signs is the signer's own.
+///
+/// FAILS before: no `/add-money`.
+#[test]
+fn add_money_shows_the_deposit_address_finds_the_deposit_and_moves_it_on_approval() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), false, |_| {});
+    let mut br = logged_in(&bx);
+    let st = bx.rig.call("deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    let page = br.get("/add-money").body;
+    assert!(page.contains("<h1>Add money</h1>") && page.contains(&addr) && page.contains("250,000"), "{page}");
+    assert!(!page.contains("data-sign=\"deposit\""), "nothing to move before a deposit is found");
+    let none = br.get("/add-money?check=1").body;
+    assert!(none.contains("Not arrived yet") && !none.contains("data-sign=\"deposit\""), "{none}");
+
+    bx.rig.chain.credit(&hex::encode([0x61; 32]), 0, 300_000, &script, true);
+    let found = br.get("/add-money?check=1").body;
+    assert!(found.contains("300,000 sats") && found.contains("data-sign=\"deposit\""), "{found}");
+    let form = &found[found.find("data-sign=\"deposit\"").unwrap()..];
+    assert_eq!(field(form, "deposit_address"), addr);
+    let exp: i64 = field(form, "expiry").parse().unwrap();
+    let to = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+    // a signature over another destination moves nothing
+    let wrong = sig(&xbt_wallet_ui::msg::deposit_forward(&addr, "bcrt1qmine", exp));
+    let r = br.act("/add-money", "/deposit-forward", &[("to", to), ("expiry", &exp.to_string()), ("signature", &wrong)]);
+    assert!(br.flash_after(&r).contains("human signature"), "refused in the signer's words");
+    let good = sig(&xbt_wallet_ui::msg::deposit_forward(&addr, to, exp));
+    let r = br.act("/add-money", "/deposit-forward", &[("to", to), ("expiry", &exp.to_string()), ("signature", &good)]);
+    assert_eq!(r.location(), "./add-money");
+    let fee = st["fee_sats"].as_i64().unwrap();
+    let said = br.flash_after(&r);
+    assert!(said.contains("on their way") && said.contains(&format!("{},{:03}", (300_000 - fee) / 1000, (300_000 - fee) % 1000)), "{said}");
+    assert!(br.get("/add-money?check=1").body.contains("Not arrived yet"), "the address is empty again");
+}
+
+/// `XBT_UI_FUNDING_PEER` is a node key and where it is reached, or nothing.
+#[test]
+fn the_funding_peer_is_a_key_and_an_address_with_a_port() {
+    let pk = format!("02{}", "AB".repeat(32));
+    assert_eq!(xbt_wallet_ui::config::funding_peer(&format!("{pk}@203.0.113.7:9735")), Some((pk.to_ascii_lowercase(), "203.0.113.7:9735".to_string())));
+    for bad in [format!("{pk}@203.0.113.7"), format!("{pk}@a b:9735"), "02ab@host:9735".to_string(), pk.clone(), format!("{pk}@host:9735/x")] {
+        assert_eq!(xbt_wallet_ui::config::funding_peer(&bad), None, "{bad}");
+    }
+}
+
+/// The node behind the open key, in memory.
+struct OpenNode;
+const NODE_ADDR: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+impl xbt_signer::ln_open::OpenBackend for OpenNode {
+    fn new_address(&self) -> xbt402::Result<String> {
+        Ok(NODE_ADDR.to_string())
+    }
+    fn connect(&self, _: &str, _: &str) -> xbt402::Result<()> {
+        Ok(())
+    }
+    fn open(&self, _: &str, _: &str, _: u32, _: u64) -> xbt402::Result<String> {
+        Ok("ee".repeat(32))
+    }
+    fn pending(&self) -> xbt402::Result<Vec<Value>> {
+        Ok(vec![])
+    }
+}
+
+/// With the open key, Add money needs nothing pasted: the deposit moves to the node's own address on one approval,
+/// and a second approval opens the connection to the suggested node, once the moved deposit has a confirmation.
+///
+/// FAILS before: the page always asked for a pasted address, and never opened a channel.
+#[test]
+fn with_the_open_key_add_money_moves_the_deposit_and_opens_the_connection() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    env_for(dir.path());
+    let chain = FakeChain::new("regtest", 6_720);
+    let root = root_with(dir.path(), &runbook_policy(json!({})));
+    let s = xbt_signer::signer::Signer::new(&root, xbt_signer::signer::SignerOptions { node: Some(chain.clone()), ln_open: Some(Arc::new(OpenNode)), ..Default::default() }).unwrap();
+    let peer = format!("02{}", "ab".repeat(32));
+    let peer_cfg = peer.clone();
+    let bx = start_on(Rig { dir, root, chain, s, witness: None }, move |c| c.funding_peer = Some((peer_cfg, "203.0.113.7:9735".into())));
+    let mut br = logged_in(&bx);
+    let st = bx.rig.call("deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    assert!(!br.get("/add-money").body.contains("id=\"open-connection\""), "no last step before anything moved");
+    bx.rig.chain.credit(&hex::encode([0x81; 32]), 0, 260_000, &script, true);
+    let page = br.get("/add-money?check=1").body;
+    let form = &page[page.find("data-sign=\"deposit\"").expect("the approval that moves it")..];
+    assert_eq!(field(form, "to"), NODE_ADDR, "the node's own address, in the form");
+    assert!(!page.contains("An address of your Lightning node"), "nothing to paste: {page}");
+    let exp: i64 = field(form, "expiry").parse().unwrap();
+    let r = br.act("/add-money", "/deposit-forward", &[("to", NODE_ADDR), ("expiry", &exp.to_string()),
+                                                         ("signature", &sig(&xbt_wallet_ui::msg::deposit_forward(&addr, NODE_ADDR, exp)))]);
+    assert!(br.flash_after(&r).contains("on their way"));
+    let waiting = br.get("/add-money").body;
+    assert!(waiting.contains("id=\"open-connection\"") && waiting.contains("On its way") && !waiting.contains("data-sign=\"channel\""), "{waiting}");
+    bx.rig.chain.mine(1);
+    let ready = br.get("/add-money").body;
+    let form = &ready[ready.find("data-sign=\"channel\"").expect("the approval that opens the connection")..];
+    let (txid, exp) = (field(form, "forward_txid"), field(form, "expiry").parse::<i64>().unwrap());
+    assert_eq!((field(form, "peer"), field(form, "host")), (peer.clone(), "203.0.113.7:9735".to_string()), "the suggested node is filled in");
+    let r = br.act("/add-money", "/channel-open", &[("peer", &peer), ("host", "203.0.113.7:9735"), ("forward_txid", &txid), ("expiry", &exp.to_string()),
+        ("signature", &sig(&xbt_wallet_ui::msg::channel_open(&peer, "203.0.113.7:9735", &txid, exp)))]);
+    assert!(br.flash_after(&r).contains("Your connection is opening"), "{}", r.body);
+    let done = br.get("/add-money").body;
+    assert!(done.contains("your connection is opening") && !done.contains("data-sign=\"channel\""), "{done}");
+}
+
+/// A box as installed: Add money first asks for the 24 words to be written down, once, with the box's own page
+/// that shows them; no address is shown before the tick.
+///
+/// FAILS before: an owner could fund the box without ever seeing the words.
+#[test]
+fn add_money_opens_once_the_24_words_are_written_down() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start_fresh(Rig::new(json!({}), false), |c| c.seed_page = Some("/_box/seed".into()));
+    let mut br = logged_in(&bx);
+    let addr = bx.rig.call("deposit_status", json!({}))["address"].as_str().unwrap().to_string();
+    let page = br.get("/add-money").body;
+    assert!(page.contains("id=\"seed-step\"") && page.contains("href=\"/_box/seed\"") && !page.contains(&addr), "{page}");
+    // not without the tick
+    assert_eq!(br.act("/add-money", "/seed-written", &[]).location(), "./add-money");
+    assert!(br.get("/add-money").body.contains("id=\"seed-step\""));
+    br.act("/add-money", "/seed-written", &[("written", "1")]);
+    let page = br.get("/add-money").body;
+    assert!(!page.contains("id=\"seed-step\"") && page.contains(&addr), "asked once: {page}");
+    // a box with no such page says where the words are
+    let other = start_fresh(Rig::new(json!({}), false), |c| c.seed_hint = Some("Open Lightning Fork on your Umbrel, then Settings, Recovery words.".into()));
+    let mut br = logged_in(&other);
+    assert!(br.get("/add-money").body.contains("Open Lightning Fork on your Umbrel"));
+}
+
+/// One approval on Add money, before anything is sent: the box then finds the deposit, moves it and opens the
+/// connection by itself, and the page and the Wallet say how far it has got. The step-by-step way stays, folded.
+///
+/// FAILS before: three clicks and two approvals, at two times the owner had to come back for.
+#[test]
+fn one_approval_on_add_money_and_the_box_does_the_rest() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    env_for(dir.path());
+    let chain = FakeChain::new("regtest", 6_720);
+    let root = root_with(dir.path(), &runbook_policy(json!({})));
+    let s = xbt_signer::signer::Signer::new(&root, xbt_signer::signer::SignerOptions { node: Some(chain.clone()), ln_open: Some(Arc::new(OpenNode)), ..Default::default() }).unwrap();
+    let peer = format!("02{}", "ab".repeat(32));
+    let peer_cfg = peer.clone();
+    let bx = start_on(Rig { dir, root, chain, s, witness: None }, move |c| c.funding_peer = Some((peer_cfg, "203.0.113.7:9735".into())));
+    let mut br = logged_in(&bx);
+    let st = bx.rig.call("deposit_status", json!({}));
+    let (addr, script) = (st["address"].as_str().unwrap().to_string(), st["script"].as_str().unwrap().to_string());
+    let page = br.get("/add-money").body;
+    let form = &page[page.find("data-sign=\"order\"").expect("the one approval")..];
+    let exp: i64 = field(form, "expiry").parse().unwrap();
+    assert_eq!((field(form, "to"), field(form, "peer"), field(form, "host")), (NODE_ADDR.to_string(), peer.clone(), "203.0.113.7:9735".to_string()));
+    assert!(page.contains("Or check and approve each step yourself") && page.find("id=\"funding-order\"") < page.find("2. Wait for it to arrive"), "{page}");
+    let r = br.act("/add-money", "/funding-order", &[("to", NODE_ADDR), ("peer", &peer), ("host", "203.0.113.7:9735"), ("expiry", &exp.to_string()),
+        ("signature", &sig(&xbt_wallet_ui::msg::funding_order(&addr, NODE_ADDR, &peer, "203.0.113.7:9735", exp)))]);
+    assert!(br.flash_after(&r).contains("You can close this page"), "{}", r.body);
+    let waiting = br.get("/add-money").body;
+    assert!(waiting.contains("Waiting for your deposit") && !waiting.contains("data-sign=") && waiting.contains("./funding-order-cancel"), "{waiting}");
+    assert!(br.get("/wallet").body.contains("id=\"funding-progress\""), "said on the Wallet too");
+    // the deposit arrives; the watcher moves it, then opens the connection
+    bx.rig.chain.credit(&hex::encode([0x91; 32]), 0, 260_000, &script, true);
+    bx.rig.chain.mine(1);
+    assert!(bx.rig.s.funding_order_step_for_test().is_some());
+    let moved = br.get("/add-money").body;
+    assert!(moved.contains("are on their way to your Lightning node") && moved.contains("259,"), "{moved}");
+    bx.rig.chain.mine(1);
+    let a = bx.rig.s.funding_order_step_for_test().expect("the connection opens");
+    assert_eq!(a["funding_order"]["opened"].as_str(), Some("ee".repeat(32).as_str()), "{a}");
+    let done = br.get("/add-money").body;
+    assert!(done.contains("your connection is opening") && !done.contains("id=\"funding-progress\""), "{done}");
+    assert!(!br.get("/wallet").body.contains("id=\"funding-progress\""));
+}
+
+/// The open key the box bakes is the open key the signer takes.
+#[test]
+fn the_open_key_baked_is_the_one_the_signer_takes() {
+    assert_eq!(xbt_wallet_ui::setup::OPEN_OPS, xbt_signer::ln_open::OPEN_OPS);
+}
+
+/// The suggested node is a node key and an address the signer takes, at both of its addresses.
+#[test]
+fn the_suggested_node_on_mainnet_is_one_the_signer_takes() {
+    use xbt_wallet_ui::app::{GENESIS_HOST, GENESIS_NODE, GENESIS_ONION};
+    assert!(xbt_signer::ln_open::valid_pubkey(GENESIS_NODE));
+    assert!(xbt_signer::ln_open::valid_host(GENESIS_HOST) && xbt_signer::ln_open::valid_host(GENESIS_ONION));
+    assert!(xbt_wallet_ui::config::funding_peer(&format!("{GENESIS_NODE}@{GENESIS_ONION}")).is_some());
+    // both, as the page fills them in: tried in order on one approval
+    assert_eq!(xbt_signer::ln_open::hosts(&format!("{GENESIS_HOST},{GENESIS_ONION}")).map(|h| h.len()), Some(2));
+    assert!(xbt_wallet_ui::config::funding_peer(&format!("{GENESIS_NODE}@{GENESIS_HOST},{GENESIS_ONION}")).is_some());
 }

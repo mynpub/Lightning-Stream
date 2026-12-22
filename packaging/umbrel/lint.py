@@ -10,7 +10,7 @@ decision); dependencies in this store, a node slot (`bitcoin`) an app here imple
 of another community store named in OTHER_STORES (Lightning Fork), unique ports, `deterministicPassword` when
 ${APP_PASSWORD} is used.
 Compose: app_proxy's APP_HOST is `<app-id>_<service>_1` of a real service; every volume is under
-${APP_DATA_DIR}; every agentpay image is a published one, ghcr.io/awokenlazarus/<image>:<version>-<commit>@sha256:<digest>,
+${APP_DATA_DIR}; every agentpay image is a published one, git.lazarus-xbt.xyz/awokenlazarus/<image>:<version>-<commit>@sha256:<digest>,
 the very reference packaging/images.lock pins (the stand-in node's image is the one local image, amd64-only;
 lightning-stream:0.1.0 is the connector, and xbt-hashlink, xbt-vpn and xbt-datum-gateway likewise have no digest until
 they are published); every ${VAR} is provided by umbrelOS,
@@ -65,7 +65,7 @@ CATEGORIES = {"bitcoin", "lightning", "finance", "networking", "social", "media"
 UMBREL_VARS = {"APP_DATA_DIR", "APP_SEED", "APP_PASSWORD", "DEVICE_DOMAIN_NAME", "DEVICE_HOSTNAME", "TOR_PROXY_IP", "TOR_PROXY_PORT",
                "APP_HIDDEN_SERVICE"}
 # the agentpay images: published, pinned by digest (packaging/images.lock); the registry is this one
-REGISTRY = "ghcr.io/awokenlazarus"
+REGISTRY = "git.lazarus-xbt.xyz/awokenlazarus"
 # the one image of this store that is not published: the stand-in XBT node (lazarus-xbt-knots), amd64-only, which
 # a box with Paul's Knots BLAKE2b Companion never installs
 LOCAL_ONLY = {"lazarus-xbt-knots": re.compile(r"^xbt-a3-knots:29\.4\.2$")}

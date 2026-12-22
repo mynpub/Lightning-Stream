@@ -175,10 +175,22 @@
     sweep: function (f) { return joinLines(["xbt-agentwallet-hot-sweep-v1", f.hot_address, f.to, String(f.amount_sats), String(f.expiry)]); },
     policy: function (f) { return joinLines(["xbt-agentwallet-policy-v1", f.prev_sha256, String(f.expiry), f.text]); },
     "human-key": function (f) { return joinLines(["xbt-agentwallet-human-key-v1", f.old_pub, f.pubkey, String(f.expiry)]); },
+    // simple mode: the browser key hands approvals over to the box's PIN key (its public key comes from the box)
+    "pin-handover": function (f) { return joinLines(["xbt-agentwallet-human-key-v1", f.old_pub, f.pubkey, String(f.expiry)]); },
     rotate: function (f) { return joinLines(["xbt-agentwallet-hot-rotate-v1", f.hot_address, String(f.expiry)]); },
     backup: function (f) { return joinLines(["xbt-agentwallet-backup-v1", f.hot_address, String(f.expiry)]); },
     deny: function (f) { return joinLines(["xbt-agentwallet-deny-v1", f.token, String(f.expiry)]); },
-    unblock: function (f) { return joinLines(["xbt-agentwallet-unblock-v1", f.block, String(f.expiry)]); }
+    unblock: function (f) { return joinLines(["xbt-agentwallet-unblock-v1", f.block, String(f.expiry)]); },
+    // the first deposit, moved from the box's deposit address to the owner's Lightning node
+    deposit: function (f) { return joinLines(["xbt-agentwallet-deposit-forward-v1", f.deposit_address, f.to, String(f.expiry)]); },
+    // the first channel, opened by the box to the peer named, from the forwarded deposit
+    channel: function (f) { return joinLines(["xbt-agentwallet-channel-open-v1", f.peer, f.host, f.forward_txid, String(f.expiry)]); },
+    // one approval for the first deposit: when it arrives, it is moved to the owner's node and the connection opened
+    order: function (f) {
+      return joinLines(["xbt-agentwallet-funding-order-v1", f.deposit_address, f.to, String(f.peer).trim().toLowerCase(), String(f.host).trim(), String(f.expiry)]);
+    },
+    // room to be paid: one invoice of the seller that opens a connection to this box, and the most it may cost
+    lease: function (f) { return joinLines(["xbt-agentwallet-lease-v1", f.payment_hash, String(f.max_sats), String(f.expiry)]); }
   };
 
   // ---- the key in this browser: the seed XORed with a PBKDF2 pad of the passphrase, and a MAC ------
@@ -279,6 +291,25 @@
       var kind = form.getAttribute("data-sign"), f = fields(form);
       var shown = $("pre.signed-text", form);
       if (kind === "policy" && shown && shown.textContent !== f.text) { say(out, "the text shown differs from the text to sign: refused", true); return; }
+      // simple mode: the box's PIN key approves; the message is still rebuilt here, and the box signs it with the PIN
+      if (form.getAttribute("data-pin") === "1") {
+        var pinIn = $("input.pin", form), pinV = pinIn ? pinIn.value.trim() : "";
+        if (!/^[0-9]{4,8}$/.test(pinV)) { say(out, "enter your PIN (4 to 8 digits)", true); return; }
+        if (kind === "human-key") { say(out, "with a PIN, the approval key stays on the box: there is no browser key to replace", true); return; }
+        say(out, "approving…");
+        var body = "csrf=" + encodeURIComponent((($("[name=csrf]", form) || {}).value) || "") + "&pin=" + encodeURIComponent(pinV) +
+                   "&message=" + hex(MSG[kind](f));
+        root.fetch("./api/pin-sign", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (pinIn) pinIn.value = "";
+            if (!d || !d.signature) { say(out, (d && d.error) || "the box did not approve", true); return; }
+            $("[name=signature]", form).value = d.signature;
+            form.submit();
+          })
+          .catch(function () { say(out, "the box did not answer: try again", true); });
+        return;
+      }
       var w = loadKey();
       if (!w) { say(out, "this browser holds no approval key: make one under Settings, Keys and backup, or sign on another device and paste the signature", true); return; }
       var enrolled = form.getAttribute("data-human");
@@ -572,6 +603,12 @@
   if (doc && doc.documentElement) {
     doc.documentElement.classList.add("js");
     var toggle = $(".menu-toggle"), header = $("header");
+    // a limit's slider: its stops are amounts, said beside it as it moves
+    Array.prototype.forEach.call(doc.querySelectorAll("input[type=range][data-steps]"), function (r) {
+      var steps = r.getAttribute("data-steps").split(","), out = r.parentNode.querySelector("output");
+      var show = function () { if (out && steps[r.value]) { out.textContent = Number(steps[r.value]).toLocaleString("en-US") + " sats"; } };
+      r.addEventListener("input", show); show();
+    });
     // the bar casts a shadow once the page has scrolled under it
     if (header) {
       var edge = function () { header.classList.toggle("scrolled", (root.scrollY || 0) > 4); };
@@ -631,6 +668,27 @@
         .catch(function () {});
     }, 5000);
   }
+
+  // Buy → Hashrate: an offer's Rent form says what its machines and minutes come to as they are typed (the box
+  // wrote the first figure, hashrate.rs rent_estimate; the same sums here). Machines past the free ones are not counted;
+  // an offer that doesn't say how many are free counts what was typed.
+  $$(".rent-est[data-hour-sat]").forEach(function (est) {
+    var form = est.closest("form");
+    if (!form) return;
+    var hour = parseFloat(est.getAttribute("data-hour-sat")) || 0, fee = parseFloat(est.getAttribute("data-fee-sat")) || 0;
+    var free = parseInt(est.getAttribute("data-free"), 10) || 0;
+    var group = function (n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ","); };
+    var say = function () {
+      var m = parseInt((form.elements.miners || {}).value, 10), min = parseInt((form.elements.minutes || {}).value, 10);
+      if (!(m > 0) || !(min > 0) || !(hour > 0)) { est.textContent = ""; return; }
+      var n = free > 0 ? Math.min(m, free) : m, cost = Math.round(hour * n * min / 60 + fee);
+      est.textContent = "";
+      est.appendChild(document.createTextNode(n + " machine" + (n === 1 ? "" : "s") + " for " + min + " minute" + (min === 1 ? "" : "s") + ": about "));
+      var b = document.createElement("strong"); b.textContent = group(cost) + (cost === 1 ? " sat" : " sats"); est.appendChild(b);
+      est.appendChild(document.createTextNode((fee > 0 ? ", with the start fee" : "") + "." + (m > free && free > 0 ? " Only " + free + " free: counted as " + free + "." : "")));
+    };
+    form.addEventListener("input", say);
+  });
 
   // Buy → Hashrate while the renter is still looking for offers on Nostr: the page is loaded again in a few seconds,
   // and not while the owner is in one of its forms.

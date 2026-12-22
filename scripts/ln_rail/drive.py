@@ -11,7 +11,7 @@ stock lnd on a SHA-256 regtest). Run by scripts/ln_rail_regtest.sh, which brings
   S6  a stock lnd invoice (no feature bit 512) -> refused
   S7  a second signer whose LN node is the stock lnd on the SHA-256 chain -> refused (ln_chain)
   S8  the signature log and the audit log hold every payment and refusal; the ledger is exact
-  S9  the MCP surface: 8 tools with XBT_MCP_LN=1, approve is not a tool
+  S9  the MCP surface: 9 tools with XBT_MCP_LN=1, approve is not a tool
   AGP-049:
   S10 funding proven from the transaction on our Knots node: the unified channel's input is 0x21 and
       post-split; a channel LF opens from the pre-split coin A2 (0x21, LND says unified) is refused
@@ -342,11 +342,154 @@ def main():
         run_049(mcp, sock, human_pub, lf2_pub, coinA2, procs, ln_env)
         run_066(mcp, human_pub, lf2_pub, procs, ln_env)
         run_083(mcp, human_pub, lf2_pub, procs)
+        try:
+            rpc_sock(sock, "health")
+        except Exception:
+            procs.append(start_signer(root, sock, ln_env, f"{RUN}/signer.log"))
+        run_hop(sock, human, lf2_pub)
+        run_open(human, human_pub, lf2_pub, procs)
+        run_open(human, human_pub, lf2_pub, procs, svc="lf3", port=17495, tag="S32", deposit="0.0026", fresh=True)
+        # a first-time buyer's node: never a coin, never a channel
+        wait("lf4 synced", 120, lambda: synced("lf4", int(b2b("getblockcount"))))
+        run_open(human, human_pub, lf2_pub, procs, svc="lf4", port=17497, tag="S33", deposit="0.0025", fresh=True)
     finally:
         mcp.close()
         for p in procs:
             p.terminate()
             p.wait(10)
+
+
+def run_hop(sock, human, lf2_pub):
+    """S30, the first deposit's hop (xbt-signer::deposit): coins sent plainly to the box's deposit address are
+    forwarded by the signer to lf1 in a transaction our Knots node accepts, and a channel funded from them is
+    proven: pinned by the forwarding transaction's scriptSig, one transaction behind the funding."""
+    st = rpc_sock(sock, "deposit_status")
+    dep = st.get("address", "")
+    check("S30 the box has a legacy deposit address", st.get("ok") is True and dep[:1] in ("m", "n"), st)
+    info = json.loads(b2b("validateaddress", dep))
+    check("S30 our node reads it as the same pay-to-public-key-hash script", info.get("isvalid") is True and info.get("scriptPubKey") == st.get("script"), info)
+    b2b("-rpcwallet=lab", "sendtoaddress", dep, "0.01")
+    mine(1)
+    st = rpc_sock(sock, "deposit_status", {"scan": True})
+    check("S30 the deposit is found once it confirms", st.get("confirmed_sats") == 1_000_000 and len(st.get("coins", [])) == 1, st)
+    to = ln("lf1", "newaddress", "p2wkh")["address"]
+    exp = int(time.time()) + 600
+    msg = b"\n".join([b"xbt-agentwallet-deposit-forward-v1", dep.encode(), to.encode(), str(exp).encode()])
+    r = rpc_sock(sock, "deposit_forward", {"to": to, "expiry": exp, "signature": human.sign(msg).hex()})
+    REPORT["scenarios"]["S30_forward"] = r
+    check("S30 our node takes the forwarding transaction", r.get("ok") is True and r.get("sats") == 1_000_000 - r.get("fee_sats", 0), r)
+    if r.get("ok") is not True:
+        return
+    vin = json.loads(b2b("getrawtransaction", r["txid"], "true")).get("vin", [])
+    check("S30 its input is signed in the scriptSig (ending 0x21), with no witness",
+          vin and all(v.get("scriptSig", {}).get("asm", "").split(" ")[0].endswith(("21", "[ALL|UNIFIED]")) and not v.get("txinwitness") for v in vin), vin)
+    again = rpc_sock(sock, "deposit_forward", {"to": to, "expiry": exp, "signature": human.sign(msg).hex()})
+    check("S30 the same signature forwards nothing more", again.get("ok") is False, again)
+    tip = mine(1)
+    wait("lf1 sees the forwarded coin", 60, lambda: synced("lf1", tip) and any(u["outpoint"].startswith(r["txid"]) for u in ln("lf1", "listunspent", "--min_confs=1")["utxos"]))
+    ch = open_channel(f"--node_key={lf2_pub}", "--local_amt=900000", f"--utxo={r['txid']}:0")
+    ftxid = ch.get("funding_txid", "") if isinstance(ch, dict) else ""
+    mine(6)
+    wait("the hop channel active", 90, lambda: any(c["channel_point"].startswith(ftxid) for c in ln("lf1", "listchannels", "--active_only")["channels"]))
+    st = rpc_sock(sock, "ln_status")
+    ours = [c for c in st.get("channels", []) if (c.get("funding") or {}).get("evidence", {}).get("txid") == ftxid]
+    REPORT["scenarios"]["S30_channel"] = {"open": ch, "ours": ours}
+    f = ours[0].get("funding", {}) if ours else {}
+    check("S30 the channel funded from the forwarded deposit is usable, its funding proven", bool(ours) and ours[0].get("usable") is True and f.get("proven") is True, ours)
+    pin = f.get("evidence", {}).get("xbt_only", {})
+    check("S30 pinned by the forwarding transaction's scriptSig, one transaction behind the funding",
+          pin.get("pinned_by") == "a 0x21 signature in a scriptSig" and pin.get("generations") == 1, pin)
+
+
+def run_open(human, human_pub, lf2_pub, procs, svc="lf1", port=17491, tag="S31", deposit="0.005", fresh=False):
+    """S31, the open key (xbt-signer::ln_open): a wallet with a second key of the node, for the funding step
+    only. The deposit goes to an address the node gave, and the signer itself opens one private channel from the
+    forwarded deposit, on the owner's signature; the channel's funding is proven."""
+    ln(svc, "bakemacaroon", "--save_to=/tmp/open.macaroon", "address:write", "offchain:read", "offchain:write", "onchain:read", "onchain:write", "peers:write")
+    fetch(svc, "/tmp/open.macaroon", f"{RUN}/{svc}.open.macaroon")
+    bake(svc, f"{RUN}/{svc}.hop.macaroon")
+    fetch(svc, "/root/.lnd/tls.cert", f"{RUN}/{svc}.hop.tls.cert")
+    ln_env = {"B2_LN_REST": f"https://127.0.0.1:{port}", "B2_LN_MACAROON": f"{RUN}/{svc}.hop.macaroon", "B2_LN_TLS_CERT": f"{RUN}/{svc}.hop.tls.cert"}
+    try:
+        ln(svc, "disconnect", lf2_pub)
+    except RuntimeError:
+        pass
+    if fresh:
+        # a new owner's node: no coin of its own on chain, so the deposit is all the channel and its reserve can come from
+        if int(ln(svc, "walletbalance")["confirmed_balance"]) > 0:
+            ln(svc, "sendcoins", "--sweepall", "--force", f"--addr={b2b('-rpcwallet=lab', 'getnewaddress', '', 'bech32')}")
+            t = mine(1)
+            wait(f"{svc} at the tip after its sweep", 60, lambda: synced(svc, t) and int(ln(svc, "walletbalance")["unconfirmed_balance"]) == 0)
+    # what the node keeps for itself whatever is swept (its reserve for a channel it has already)
+    held = int(ln(svc, "walletbalance")["confirmed_balance"])
+    root = f"{RUN}/wallet-open-{svc}"
+    os.makedirs(f"{root}/.run", exist_ok=True)
+    with open(f"{root}/policy.json", "w") as f:
+        json.dump(policy(human_pub, [f"ln:{lf2_pub}"]), f, indent=2)
+    sock = f"{RUN}/signer-open-{svc}.sock"
+    procs.append(start_signer(root, sock, dict(ln_env, B2_LN_OPEN_MACAROON=f"{RUN}/{svc}.open.macaroon"), f"{RUN}/signer-open-{svc}.log"))
+    st = rpc_sock(sock, "funding_status")
+    check(f"{tag} the wallet has the open key", st.get("open_key") is True, st)
+    dep = rpc_sock(sock, "deposit_status").get("address", "")
+    b2b("-rpcwallet=lab", "sendtoaddress", dep, deposit)
+    mine(1)
+    exp = int(time.time()) + 600
+    elsewhere = b2b("-rpcwallet=lab", "getnewaddress", "", "bech32")
+    msg = b"\n".join([b"xbt-agentwallet-deposit-forward-v1", dep.encode(), elsewhere.encode(), str(exp).encode()])
+    r = rpc_sock(sock, "deposit_forward", {"to": elsewhere, "expiry": exp, "signature": human.sign(msg).hex()})
+    check(f"{tag} a deposit is not forwarded to an address the node did not give", r.get("ok") is False and "Lightning node gave" in r.get("reason", ""), r)
+    a = rpc_sock(sock, "funding_address")
+    to = a.get("address", "")
+    check(f"{tag} the node gives the wallet an address of its own", a.get("ok") is True and to.startswith("bcrt1q"), a)
+    msg = b"\n".join([b"xbt-agentwallet-deposit-forward-v1", dep.encode(), to.encode(), str(exp).encode()])
+    f = rpc_sock(sock, "deposit_forward", {"to": to, "expiry": exp, "signature": human.sign(msg).hex()})
+    check(f"{tag} the deposit is forwarded to it", f.get("ok") is True, f)
+    if f.get("ok") is not True:
+        return
+    host = "lf2:9735"
+    def ask():
+        e = int(time.time()) + 600
+        m = b"\n".join([b"xbt-agentwallet-channel-open-v1", lf2_pub.encode(), host.encode(), f["txid"].encode(), str(e).encode()])
+        return rpc_sock(sock, "channel_open", {"peer": lf2_pub, "host": host, "forward_txid": f["txid"], "expiry": e, "signature": human.sign(m).hex()})
+    early = ask()
+    check(f"{tag} no channel before the forwarded deposit confirms", early.get("ok") is False and early.get("wait") is True, early)
+    tip = mine(1)
+    wait(f"{svc} and lf2 at the tip", 60, lambda: synced(svc, tip) and synced("lf2", tip))
+    before = {c["channel"]["channel_point"] for c in ln(svc, "pendingchannels")["pending_open_channels"]}
+    o = {}
+    for i in range(6):
+        o = ask()
+        if o.get("ok") is True or "internal error" not in json.dumps(o):
+            break
+        time.sleep(5)
+    REPORT["scenarios"][f"{tag}_open"] = o
+    check(f"{tag} the signer opens the channel itself, on the owner's signature", o.get("ok") is True and len(o.get("funding_txid", "")) == 64, o)
+    if o.get("ok") is not True:
+        return
+    pend = [c["channel"] for c in ln(svc, "pendingchannels")["pending_open_channels"] if c["channel"]["channel_point"] not in before]
+    check(f"{tag} one channel is opening, private, to the chosen peer", len(pend) == 1 and pend[0]["remote_node_pub"] == lf2_pub and pend[0].get("private") is True
+          and pend[0]["channel_point"].startswith(o["funding_txid"]), pend)
+    ftx = json.loads(b2b("getrawtransaction", o["funding_txid"], "true"))
+    check(f"{tag} it is funded from the forwarded deposit alone", [(v["txid"], v["vout"]) for v in ftx.get("vin", [])] == [(f["txid"], 0)], ftx.get("vin"))
+    again = ask()
+    check(f"{tag} a second channel from the same deposit is refused", again.get("ok") is False and "already opened" in again.get("reason", ""), again)
+    mine(6)
+    wait("the opened channel active", 90, lambda: any(c["channel_point"].startswith(o["funding_txid"]) for c in ln(svc, "listchannels", "--active_only")["channels"]))
+    st = rpc_sock(sock, "ln_status")
+    ours = [c for c in st.get("channels", []) if (c.get("funding") or {}).get("evidence", {}).get("txid") == o["funding_txid"]]
+    REPORT["scenarios"][f"{tag}_channel"] = ours
+    fd = ours[0].get("funding", {}) if ours else {}
+    pin = fd.get("evidence", {}).get("xbt_only", {})
+    check(f"{tag} the channel is usable, its funding proven, pinned one transaction behind it",
+          bool(ours) and ours[0].get("usable") is True and fd.get("proven") is True and pin.get("generations") == 1, ours)
+    if fresh:
+        cap = [int(c["capacity"]) for c in ln(svc, "listchannels")["channels"] if c["channel_point"].startswith(o["funding_txid"])]
+        left = int(ln(svc, "walletbalance")["confirmed_balance"]) - held
+        sent = int(float(deposit) * 1e8)
+        REPORT["scenarios"][f"{tag}_amounts"] = {"deposit": sent, "channel": cap, "left_on_chain": left, "held_before": held}
+        print(f"{tag}: deposit {sent}, channel {cap}, left on chain beyond the {held} held before: {left}", flush=True)
+        check(f"{tag} from a wallet with nothing else, the deposit becomes the channel, less fees and the node's reserve",
+              len(cap) == 1 and sent - 30_000 <= cap[0] + left <= sent and cap[0] >= sent - 40_000, {"deposit": sent, "channel": cap, "left_on_chain": left, "held_before": held})
 
 
 def run(mcp, sock, human, lf2_pub, sha_pub, coinB, procs):
@@ -494,12 +637,12 @@ def run(mcp, sock, human, lf2_pub, sha_pub, coinB, procs):
     # S9: the MCP surface
     names = [t["name"] for t in mcp.req("tools/list", {})["result"]["tools"]]
     REPORT["scenarios"]["S9_tools"] = names
-    check("S9 8 tools with XBT_MCP_LN=1 (the six every wallet has + ln_pay, ln_status)", len(names) == 8 and names[-2:] == ["ln_pay", "ln_status"], names)
+    check("S9 9 tools with XBT_MCP_LN=1 (the seven every wallet has + ln_pay, ln_status)", len(names) == 9 and names[-2:] == ["ln_pay", "ln_status"], names)
     mcp_plain = Mcp({k: v for k, v in os.environ.items() if not k.startswith(("B2_LN", "XBT_MCP_LN"))} | {"B2_SIGNER_SOCK": sock})
     plain = [t["name"] for t in mcp_plain.req("tools/list", {})["result"]["tools"]]
     hidden = mcp_plain.tool("ln_pay", {"invoice": "x", "max_sats": 1})
     mcp_plain.close()
-    check("S9 without XBT_MCP_LN: the six tools every wallet has, ln_pay unknown", len(plain) == 6 and hidden.get("isError"), {"tools": plain, "ln_pay": hidden})
+    check("S9 without XBT_MCP_LN: the seven tools every wallet has, ln_pay unknown", len(plain) == 7 and hidden.get("isError"), {"tools": plain, "ln_pay": hidden})
 
 
 # --- AGP-049 ------------------------------------------------------------------------------------------

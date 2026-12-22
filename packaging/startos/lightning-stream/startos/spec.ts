@@ -240,18 +240,18 @@ export const RELAYS = ['wss://relay.lazarus-xbt.xyz', 'wss://relay.kilombino.com
  * one image set for Umbrel, StartOS, Linux and xbt-compute.
  */
 export const IMAGES: Record<ImageKey, string> = {
-  init: 'ghcr.io/awokenlazarus/xbt-init:0.1.0-8c844bcb5c6f@sha256:90d12565dc29a4ae3dd1ff5d46615d1687ccf2728b536431846f73e4a4f2d1b4',
-  signer: 'ghcr.io/awokenlazarus/xbt-signer:0.1.0-7ecf6a4794e7@sha256:7e40ca32679983e7a8b02adb0fd0848f61956db739f1d0f7a1b6386a14e65fbc',
-  witness: 'ghcr.io/awokenlazarus/xbt-anchor-witness:0.1.0-7ecf6a4794e7@sha256:ac97fd4839c621a8a679c4662f32fcc69d954451cdc1f4096fc0f1d8a1bb0ef5',
-  mcp: 'ghcr.io/awokenlazarus/xbt-wallet-mcp:0.1.0-91408a331ec0@sha256:1d7f4d388a6db87e23d23b96818821c70951c77eabc582364bc099e01b10bbe5',
-  ui: 'ghcr.io/awokenlazarus/xbt-wallet-ui:0.1.0-0fb8e11c9fbe@sha256:f0abca6715c0289e66774c458507633cb4745f7bf98a0beb9b6add1177c8cae6',
-  gateway: 'ghcr.io/awokenlazarus/xbt-gateway:0.1.0-7ecf6a4794e7@sha256:6edc3992da75ecbbcc313ed3a770ba1d8b3fe96606eb33523d920f79d108f835',
-  connector: 'ghcr.io/awokenlazarus/lightning-stream:0.1.0-91408a331ec0@sha256:041f6a7580fbb3d5fe013735e2bfcb60eecaa3a393e7be79feae5d7cfe56aaed',
-  hashlink: 'ghcr.io/awokenlazarus/xbt-hashlink:0.1.0-7ecf6a4794e7@sha256:222f6eefcff6f70ded914c384c4fa284f1ecfa20e2ca5360b7871092de63e598',
+  init: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-init:0.1.0-44b254ab3309@sha256:fe18bdbc0b727ba9f427236cdeadd2613c1644756a4b0a41ef8140cf2b1739df',
+  signer: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-signer:0.1.0-44b254ab3309@sha256:918723bc895c6ddddca301243cf43cfaab379b7a205929b0677937ada7d24716',
+  witness: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-anchor-witness:0.1.0-44b254ab3309@sha256:70f358f35f68c1dfa683b961be35b310d912eb9db6822da48c29e2c2ce2cf63a',
+  mcp: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-mcp:0.1.0-44b254ab3309@sha256:504452dd52758b6ed0474475997de5be83fb74d427473cc75d020a552b7d2fcf',
+  ui: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-wallet-ui:0.1.0-44b254ab3309@sha256:35613439519f5287a2e9cc73045e02cde97e25fae882306304aa16921b5b007d',
+  gateway: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-gateway:0.1.0-44b254ab3309@sha256:ff61e834e4d72d9a8eb220986a22e7d8f64fb22e9b7f31b943c5b13da4153e71',
+  connector: 'git.lazarus-xbt.xyz/awokenlazarus/lightning-stream:0.1.0-44b254ab3309@sha256:532d9e85b0558f77043fb5da84a304322c8e83b01549fd9e3c7af476e96043e1',
+  hashlink: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-hashlink:0.1.0-44b254ab3309@sha256:b79215dce11506a5f39b3d7cb1ccd8bada2b37cac69413828d097efdc6cea4bf',
   // not published yet (no line in images.lock): oci_build.sh --load tags it
-  vpn: 'ghcr.io/awokenlazarus/xbt-vpn:0.1.0-91408a331ec0@sha256:f98ce06f30c5919f5218c7ae6f247fad37103f03d05633bb9696b2dd45fb1481',
+  vpn: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-vpn:0.1.0-44b254ab3309@sha256:75a547c74e48ab74afee25f8a9929eb255cf7c64fea82ceef00a31f5b2f01268',
   // not published yet (no line in images.lock): oci_build.sh --load tags it
-  datum: 'ghcr.io/awokenlazarus/xbt-datum-gateway:0.1.0-8c844bcb5c6f@sha256:8e48916f314c2a2371b764c88bee79a355afa07e946a308cb88192fda26c6333',
+  datum: 'git.lazarus-xbt.xyz/awokenlazarus/xbt-datum-gateway:0.1.0-44b254ab3309@sha256:635be14f0960fb43021eb72a2a1d5eb8297fbe243de39cf25e77bab772948e12',
 }
 
 const vol = (subpath: string | null, mountpoint: string, readonly = false): MountSpec => ({ subpath, mountpoint, readonly })
@@ -342,7 +342,7 @@ export function services(cfg: Config): ServiceSpec[] {
       env: {
         ...node,
         ...(ln
-          ? { B2_LN_REST: cfg.lightningRest, B2_LN_MACAROON: LIGHTNING.macaroon, B2_MAINNET_ACK_FILE: '/data/run/ln/mainnet-ack', B2_LN_TLS_CERT: LIGHTNING.cert }
+          ? { B2_LN_REST: cfg.lightningRest, B2_LN_MACAROON: LIGHTNING.macaroon, B2_LN_OPEN_MACAROON: '/data/run/ln/open.macaroon', B2_MAINNET_ACK_FILE: '/data/run/ln/mainnet-ack', B2_LN_TLS_CERT: LIGHTNING.cert }
           : {}),
         B2_STREAM_DIR: '/data/run/signer/streams',
         // a copy of the one-time enrolment code for the setup page (run/enroll: the signer and the UI only)

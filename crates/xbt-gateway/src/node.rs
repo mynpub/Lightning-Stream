@@ -436,6 +436,35 @@ impl std::fmt::Debug for LndRest {
 const STREAM_SILENCE: Duration = Duration::from_secs(120);
 
 impl LndRest {
+    /// An ordinary invoice of the node's own making, for the owner to be paid a plain amount of `sats` (not a
+    /// ticket: nothing is served for it). The node settles it itself when the payment arrives. Asked for with
+    /// route hints, as every invoice here. The BOLT 11 invoice and its payment hash (hex).
+    pub fn plain_invoice(&self, sats: u64, memo: &str, expiry_s: u32) -> Result<(String, String), NodeError> {
+        let body = json!({"value": sats.to_string(), "memo": memo, "expiry": expiry_s.to_string(), "private": true});
+        let v = self.unary(&self.invoice_macaroon, "POST", "/v1/invoices", Some(&body))?;
+        let hash = v.get("r_hash").and_then(Value::as_str).and_then(|h| B64.decode(h).ok()).filter(|h| h.len() == 32)
+            .ok_or_else(|| NodeError::Unreachable("no payment hash in the answer".into()))?;
+        match v.get("payment_request").and_then(Value::as_str) {
+            Some(inv) if !inv.is_empty() => Ok((inv.to_string(), hex::encode(hash))),
+            _ => Err(NodeError::Unreachable("no payment_request in the answer".into())),
+        }
+    }
+
+    /// The payments that arrived for invoices with a memo, newest first, among the node's newest `look` invoices:
+    /// each `{sats, memo, ts, hash}`. A ticket's invoice has no memo, so a shop's sales (counted elsewhere) are not
+    /// in it: these are the plain payments, [`Self::plain_invoice`]'s and any the owner made by hand.
+    pub fn plain_received(&self, look: u32) -> Result<Vec<Value>, NodeError> {
+        let v = self.unary(&self.invoice_macaroon, "GET", &format!("/v1/invoices?reversed=true&num_max_invoices={look}"), None)?;
+        let n = |x: &Value| x.as_str().and_then(|s| s.parse::<i64>().ok()).or(x.as_i64()).unwrap_or(0);
+        let mut out: Vec<Value> = v.get("invoices").and_then(Value::as_array).into_iter().flatten()
+            .filter(|i| i["state"] == "SETTLED" && i["memo"].as_str().is_some_and(|m| !m.trim().is_empty()))
+            .map(|i| json!({"sats": n(&i["amt_paid_sat"]), "memo": i["memo"], "ts": n(&i["settle_date"]),
+                            "hash": i["r_hash"].as_str().and_then(|h| B64.decode(h).ok()).map(hex::encode).unwrap_or_default()}))
+            .collect();
+        out.sort_by_key(|r| std::cmp::Reverse(r["ts"].as_i64().unwrap_or(0)));
+        Ok(out)
+    }
+
     /// `base` is `https://host:port` with the node's `tls.cert` (plain `http://` only to a loopback
     /// address). The macaroons are file contents, checked by the caller ([`checked_macaroon`]).
     pub fn new(
@@ -1199,6 +1228,42 @@ mod tests {
             }
             run.stopper().stop();
         }
+    }
+
+    /// A plain invoice is the node's own, with a memo and route hints; what arrived for invoices with a memo is
+    /// listed newest first, and a ticket's (no memo) or an unpaid one is not in it.
+    #[test]
+    fn a_plain_invoice_and_the_plain_payments_that_arrived() {
+        struct Rest(std::sync::Mutex<Vec<(String, Value)>>);
+        impl xbt_svc::http::Handler for Rest {
+            fn body_limit(&self, _m: &str, _t: &str) -> usize {
+                4096
+            }
+            fn handle(&self, req: xbt_svc::http::Request) -> xbt_svc::http::Response {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                self.0.lock().unwrap().push((req.target.clone(), body));
+                let answer = if req.method == "POST" { json!({"payment_request": "lnbc1plain", "r_hash": B64.encode([5u8; 32])}) } else {
+                    json!({"invoices": [
+                        {"state": "SETTLED", "memo": "first", "amt_paid_sat": "700", "settle_date": "100", "r_hash": B64.encode([1u8; 32])},
+                        {"state": "SETTLED", "memo": "", "amt_paid_sat": "64", "settle_date": "150", "r_hash": B64.encode([2u8; 32])},
+                        {"state": "OPEN", "memo": "not paid", "amt_paid_sat": "0", "settle_date": "0", "r_hash": B64.encode([3u8; 32])},
+                        {"state": "SETTLED", "memo": "second", "amt_paid_sat": "100000", "settle_date": "200", "r_hash": B64.encode([4u8; 32])}]})
+                };
+                xbt_svc::http::Response::text(200, "application/json", answer.to_string())
+            }
+        }
+        let rest = Arc::new(Rest(std::sync::Mutex::new(vec![])));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let run = xbt_svc::http::serve(rest.clone(), l, 1).unwrap();
+        let node = LndRest::new(&format!("http://{}", run.addr), b"", b"", None).unwrap();
+        assert_eq!(node.plain_invoice(100_000, "Payment to my box", 3600).unwrap(), ("lnbc1plain".to_string(), hex::encode([5u8; 32])));
+        let got = node.plain_received(200).unwrap();
+        run.stopper().stop();
+        assert_eq!(got, vec![json!({"sats": 100_000, "memo": "second", "ts": 200, "hash": hex::encode([4u8; 32])}),
+                             json!({"sats": 700, "memo": "first", "ts": 100, "hash": hex::encode([1u8; 32])})]);
+        let seen = rest.0.lock().unwrap().clone();
+        assert_eq!(seen[0], ("/v1/invoices".to_string(), json!({"value": "100000", "memo": "Payment to my box", "expiry": "3600", "private": true})));
+        assert_eq!(seen[1].0, "/v1/invoices?reversed=true&num_max_invoices=200");
     }
 
     /// Every invoice asks for route hints: a seller node with only private channels issues invoices

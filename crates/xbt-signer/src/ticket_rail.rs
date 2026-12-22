@@ -2076,7 +2076,12 @@ impl Signer {
         }
         let msat = msat.unwrap_or(session.prepaid_msat);
         if let Err((rule, why)) = check_prepaid_invoice(&inv, &session, msat, &tp_now, now) {
-            return refuse(&hash, rule, why);
+            // an invoice that ran out before it was sent (a win that waited behind another payment's route wait, and came
+            // back with the same invoice) is marked unsent like the held-back ones below, so the seller's next invoice
+            // is asked for at once; one that lives too long is the seller's doing and stays a plain refusal
+            let ran_out = rule == "ticket_expiry" && (inv.expires_at() as f64) < now + ticket::PREPAID_EXPIRY_MARGIN_S;
+            let d = refuse(&hash, rule, why);
+            return if ran_out { with(d, json!({"hash": hash, "unsent": true})) } else { d };
         }
         // a win whose invoice would end before its payment could arrive is held back, never sent: asked here, and again
         // just before it is booked and sent, after every wait between (the route's, the spend lock's), in which an
@@ -3568,27 +3573,33 @@ mod tests {
     fn the_gate_lets_in_the_payment_due_soonest_and_of_two_due_at_once_the_first_that_came() {
         let pace = Pace::default();
         let order = Mutex::new(vec![]);
+        let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|sc| {
             let mut holders: Vec<PaceGuard<'_>> = (0..SEND_PARALLEL).map(|_| pace.enter()).collect();
-            let (pace, order) = (&pace, &order);
+            let (pace, order, done) = (&pace, &order, &done);
             // they come in this order, due at these times; the hurried one goes before them all
             let come = [("late", 300.0, false), ("soon", 100.0, false), ("soon too", 100.0, false), ("between", 200.0, false), ("hurried", 900.0, true)];
             for (k, (name, due, first)) in come.into_iter().enumerate() {
                 sc.spawn(move || {
                     let _inside = pace.enter_for(Some((name, 1)), first, Some(due));
                     order.lock().unwrap().push(name);
+                    // its place is kept until all are in: the next one in takes the place freed for it, and no other
+                    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
                 });
                 while pace.waiting() < k as u64 + 1 {
                     std::thread::yield_now();
                 }
             }
-            // one place at a time
-            for left in (0..come.len()).rev() {
+            // one place at a time, and the next only once the one let in has said so
+            for n in 1..=come.len() {
                 drop(holders.pop());
-                while pace.waiting() > left as u64 {
+                while order.lock().unwrap().len() < n {
                     std::thread::yield_now();
                 }
             }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         assert_eq!(*order.lock().unwrap(), ["hurried", "soon", "soon too", "between", "late"]);
     }

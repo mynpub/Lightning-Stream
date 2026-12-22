@@ -551,11 +551,11 @@ impl LndRest {
         }
     }
 
-    fn get(&self, path: &str) -> Result<Value> {
+    pub(crate) fn get(&self, path: &str) -> Result<Value> {
         Self::answer(Self::sent(self.req("GET", path).call())?)
     }
 
-    fn post(&self, path: &str, body: &Value, timeout_s: i64) -> Result<Value> {
+    pub(crate) fn post(&self, path: &str, body: &Value, timeout_s: i64) -> Result<Value> {
         Self::answer(Self::sent(self.req("POST", path).timeout(Duration::from_secs(timeout_s.max(1) as u64 + 30))
             .set("Content-Type", "application/json").send_string(&body.to_string()))?)
     }
@@ -897,7 +897,7 @@ pub fn usable_channels(chans: &[Value], split_height: i64) -> (Vec<String>, Vec<
         json!({"chan_id": id, "scid_height": u64_of(c.get("chan_id")) >> 40, "remote_pubkey": str_or_empty(c.get("remote_pubkey")),
                "commitment_type": str_or_empty(c.get("commitment_type")), "unified_sigs": c.get("unified_sigs").cloned().unwrap_or(Value::Bool(false)),
                "active": c.get("active").cloned().unwrap_or(Value::Bool(false)), "capacity_sats": i64_of(c.get("capacity")),
-               "local_sats": i64_of(c.get("local_balance")), "usable": why.is_none(), "refused": why})
+               "local_sats": i64_of(c.get("local_balance")), "remote_sats": i64_of(c.get("remote_balance")), "usable": why.is_none(), "refused": why})
     }).collect();
     (ok, report)
 }
@@ -1043,6 +1043,9 @@ pub fn check_invoice(inv: &Invoice, chain: &str, now: f64, pol: &LnPolicy, descr
     }
     Ok(())
 }
+
+/// How far ahead the owner's signature for one lease invoice may reach ([`crate::approval::lease_message`]), in seconds.
+pub const LEASE_APPROVAL_MAX_S: i64 = 3_600 + 600;
 
 /// The node's `DecodePayReq` must say what the invoice says.
 pub fn cross_check(inv: &Invoice, d: &Value) -> std::result::Result<(), String> {
@@ -1375,7 +1378,8 @@ impl Signer {
             let f = match node::block_hash(&*self.node, scid >> 40) {
                 Err(e) => Funding::Unknown(format!("our node has no block {}: {}", scid >> 40, e.msg)),
                 Ok(bh) => self.ln_funding.get(&key, &bh).unwrap_or_else(|| {
-                    let f = ln_funding::check(&*self.node, &cp, scid, cap, split);
+                    // with the transactions handed over for what a pruned node no longer has, each checked on that node
+                    let f = ln_funding::check(&crate::ln_funding_extra::WithExtra { node: &*self.node, extra: &self.ln_funding_extra }, &cp, scid, cap, split);
                     // kept on disk before it is relied on after a restart; a verdict that could not be kept holds for this call alone
                     if f.is_final() && f.block_hash() == Some(bh.as_str()) {
                         not_kept = self.ln_funding.keep(&key, &bh, &f).err().map(|e| e.msg);
@@ -1552,7 +1556,21 @@ impl Signer {
         };
         let pay = Payment::new(&dest, total, &format!("ln {hash}"));
         let grant = self.find_ln_grant(&dest, total, &hash);
-        let d = match self.engine.evaluate(&pay, grant.is_some()) {
+        // room to be paid: the owner's signature for this one invoice and its most (`lease`: expiry and signature)
+        let signed = match p.get("lease").filter(|l| l.is_object()) {
+            None => false,
+            Some(l) => {
+                let Some(expiry) = py_int(l.get("expiry")) else { return self.ln_refuse("lease", "bad expiry", &dest, &hash) };
+                if expiry > now as i64 + LEASE_APPROVAL_MAX_S {
+                    return self.ln_refuse("lease", "the approval reaches too far ahead: at most an hour", &dest, &hash);
+                }
+                if let Some(d) = self.check_sig(&crate::approval::lease_message(&hash, max_sats, expiry), l, expiry) {
+                    return d;
+                }
+                true
+            }
+        };
+        let d = match if signed { self.engine.evaluate_owner_signed(&pay) } else { self.engine.evaluate(&pay, grant.is_some()) } {
             Ok(d) => d,
             Err(e) => return deny("ln", e.msg),
         };
@@ -1579,7 +1597,7 @@ impl Signer {
                 "{} sats are locked in HTLCs the wallet did not send (until height {}); with this payment's {total} that exceeds the {room} sats left \
                  in the budgets", locks.unbooked_sats, locks.until_height), &dest, &hash), json!({"htlc_locks": locks.list}));
         }
-        sigaudit::set_rule(&if grant.is_some() { "human:approval_signature".to_string() } else { format!("policy:{}", d.rule) });
+        sigaudit::set_rule(&if grant.is_some() || signed { "human:approval_signature".to_string() } else { format!("policy:{}", d.rule) });
         // write-ahead: the worst case is booked before the router sees the invoice
         if let Err(e) = self.ln_book.put_sending(&hash, sending_record(&inv, &invoice, &dest, total, fee_limit, now, grant.as_deref()), now) {
             return deny("ln", e.msg);

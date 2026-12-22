@@ -707,6 +707,41 @@ fn over_budget_is_denied_before_any_htlc() {
     assert_eq!(rig.ln.sent(), 0);
 }
 
+/// Room to be paid: the owner signs for one invoice and its most. That payment passes the list of who may be paid
+/// and the largest single payment, which a first-time owner's rules set under a lease's fee; the day's budget holds
+/// it all the same, and the signature binds the invoice, the most, and one use.
+#[test]
+fn a_lease_the_owner_signed_for_is_paid_past_the_list_and_the_single_payment_cap_and_no_further() {
+    let _g = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let rig = LnRig::new(json!({"allowlist": [PROVIDER]}));
+    let exp = rig.clock.load(Ordering::SeqCst) as i64 + 600;
+    let lease = |hash: &str, signed_max: i64| json!({"expiry": exp, "signature": sign_human(&xbt_signer::approval::lease_message(hash, signed_max, exp))});
+    let (inv, hash) = rig.invoice(5500, 31, XBT);
+    assert_eq!(rig.pay(&inv, 5600)["rule"], "allowlist", "unsigned: the rules as they are");
+    // signed for another most, or another invoice: not this payment's signature
+    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&hash, 5000)}));
+    assert_eq!((&r["verdict"], &r["rule"]), (&json!("deny"), &json!("human_sig")), "{r}");
+    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&"00".repeat(32), 5600)}));
+    assert_eq!(r["rule"], "human_sig", "{r}");
+    assert_eq!(rig.ln.sent(), 0);
+    let r = rig.call("ln_pay", json!({"invoice": inv, "max_sats": 5600, "lease": lease(&hash, 5600)}));
+    assert_eq!((&r["verdict"], &r["status"]), (&json!("allow"), &json!("SUCCEEDED")), "{r}");
+    assert_eq!(rig.ln.sent(), 1);
+    // the day's budget (6,000) is the owner's still: a second one does not fit, signed or not
+    let (inv2, hash2) = rig.invoice(2000, 32, XBT);
+    let r = rig.call("ln_pay", json!({"invoice": inv2, "max_sats": 2100, "lease": lease(&hash2, 2100)}));
+    assert_eq!((&r["verdict"], &r["rule"]), (&json!("deny"), &json!("daily_budget")), "{r}");
+    // and that signature is spent
+    let r = rig.call("ln_pay", json!({"invoice": inv2, "max_sats": 2100, "lease": lease(&hash2, 2100)}));
+    assert_eq!(r["rule"], "human_sig_replay", "{r}");
+    // an approval that reaches more than an hour ahead is refused
+    let far = exp + 2 * 3600;
+    let (inv3, hash3) = rig.invoice(100, 33, XBT);
+    let r = rig.call("ln_pay", json!({"invoice": inv3, "max_sats": 200, "lease": {"expiry": far, "signature": sign_human(&xbt_signer::approval::lease_message(&hash3, 200, far))}}));
+    assert_eq!(r["rule"], "lease", "{r}");
+    assert_eq!(rig.ln.sent(), 1);
+}
+
 #[test]
 fn over_threshold_needs_a_human_then_pays_once() {
     let _g = ENV.lock().unwrap_or_else(|p| p.into_inner());

@@ -267,6 +267,14 @@ fn serve() -> i32 {
             app.hash_reprice(false);
         });
     }
+    if app.cfg.lease_shop.is_some() {
+        let app = app.clone();
+        // a paid lease's funding proof, fetched from its seller for a node that prunes (nothing to do: nothing asked)
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(120));
+            app.lease_proof_step();
+        });
+    }
     {
         let app = app.clone();
         // the owner's relay announcement lasts a week: announced again daily while the app runs (none: nothing to do)

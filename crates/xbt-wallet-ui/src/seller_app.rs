@@ -200,11 +200,16 @@ impl App {
         // the credit left with the shop, as a file's page says it: a visit spends it first
         let credit = crate::services::http_origin(&svc.seller).and_then(|o| self.credits().get(&o).copied())
             .map(|m| crate::app::credit_line(&shop, m)).unwrap_or_default();
+        // a video app's larger suggestion says what it is for
+        let why = if suggested > SUGGESTED_LIMIT && q.get("limit").is_none() {
+            "<p class=\"hint\" id=\"limit-why\">The limit filled in is about ten minutes of HD video at this shop's price. It is a ceiling, not a charge: \
+             you pay only for what you load, and you can lower it.</p>"
+        } else { "" };
         let b = format!("{warn}{credit}<section class=\"card primary\"><h2>Open {}'s app</h2>\
             <p>You use <strong>{}</strong> inside this page. What it loads is paid at {}, and stops at the limit you set here.</p>\
             <p class=\"small\">Shop address: {}</p>\
             <form method=\"post\" action=\"./app\">{}<input type=\"hidden\" name=\"u\" value=\"{}\"><input type=\"hidden\" name=\"b\" value=\"{}\">\
-            {}<div class=\"row\"><button>Open the app</button><a href=\"./browse\">Cancel</a></div></form></section>\
+            {}{why}<div class=\"row\"><button>Open the app</button><a href=\"./browse\">Cancel</a></div></form></section>\
             <p class=\"small\">The app runs apart from your wallet: it cannot see your keys, your rules or this page.</p>{}",
             esc(&shop), esc(&svc.name), esc(&svc.price_text), esc(&crate::app::stream_pages::host(&svc.seller)), App::csrf_input(ctx), esc(&entry), esc(&base), limit_field(suggested),
             self.identity_card(ctx, &svc.seller, &base, &entry));
@@ -981,8 +986,9 @@ impl Rewriter {
 pub fn spawn(app: &Arc<App>, strict: bool) -> Result<Vec<(u16, xbt_svc::http::Running)>, String> {
     let host = app.cfg.bind.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| "127.0.0.1".into());
     let mut out = vec![];
-    for &port in &app.cfg.app_ports {
-        let addr = format!("{host}:{port}");
+    for (i, &port) in app.cfg.app_ports.iter().enumerate() {
+        // behind a proxy that holds the public port, the app listens on a local one; the origin stays the public port's
+        let addr = format!("{host}:{}", bind_port(&app.cfg.app_ports, &app.cfg.app_bind_ports, i));
         let run = std::net::TcpListener::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))
             .and_then(|l| xbt_svc::http::serve(Arc::new(AppOrigin { app: app.clone(), port }), l, 8).map_err(|e| format!("serve {addr}: {e}")));
         match run {
@@ -995,9 +1001,21 @@ pub fn spawn(app: &Arc<App>, strict: bool) -> Result<Vec<(u16, xbt_svc::http::Ru
     Ok(out)
 }
 
+/// The port the app listens on for the `i`th of `public`: its own, or the one `local` names for it.
+fn bind_port(public: &[u16], local: &[u16], i: usize) -> u16 {
+    local.get(i).copied().unwrap_or(public[i])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn behind_a_proxy_the_app_listens_on_the_local_port_named_for_each_public_one() {
+        assert_eq!(bind_port(&[33521, 33522], &[], 1), 33522);
+        assert_eq!(bind_port(&[33521, 33522], &[33531, 33532], 1), 33532);
+        assert_eq!(bind_port(&[33521, 33522], &[33531], 1), 33522, "none named for it: its own");
+    }
 
     /// A visit that reached its limit waits for its owner to raise it: it is open, so stopping another visit to the same shop
     /// leaves the connection it will go on with. One stopped, or ended any other way, is not.

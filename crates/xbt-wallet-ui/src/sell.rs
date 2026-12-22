@@ -1126,6 +1126,12 @@ impl App {
             sections.push(json!({"name": "VPN exit", "kind": "api", "path": r["path"], "items": []}));
             routes.push(r);
         }
+        // a route the owner wrote by hand and marked to keep (`"keep": true`) is no service of this page: carried over as it is
+        for r in old_routes.iter().filter(|r| r["keep"] == true) {
+            if !routes.iter().any(|x| x.get("path") == r.get("path")) {
+                routes.push(r.clone());
+            }
+        }
         c.insert("routes".into(), Value::Array(routes));
         if sections.is_empty() {
             c.remove("listing");
@@ -1449,6 +1455,7 @@ impl App {
                 <button>Connect</button></form></section>", INVOICE_OPS.join(" "), INFO_OPS.join(" "), SIGN_ENTITY_OPS.join(" "), SIGN_OPS.join(" ")));
         }
         b.push_str(&pin_card(&csrf, gw.node_pin, gw.node_rest.as_deref(), gw.node_tls_cert.as_deref(), "./sell"));
+        b.push_str(&self.lease_card(ctx));
 
         // the shop
         // a new shop, and any shop without a web address, is reached directly

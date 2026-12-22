@@ -65,6 +65,10 @@ const GOOD_ENOUGH_LATENCY: Duration = Duration::from_millis(10);
 /// Even if we have some non-relay route that works.
 const UPGRADE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How often the path selector is asked again without a path event (XBT patch: a selector that
+/// judges paths by their losses needs to be asked while a path carries data).
+const RESELECT_INTERVAL: Duration = Duration::from_secs(5);
+
 /// The time after which an idle [`RemoteStateActor`] stops.
 ///
 /// The actor only enters the idle state if no connections are active and no inbox senders exist
@@ -249,6 +253,7 @@ impl RemoteStateActor {
         n0_future::pin!(idle_timeout);
 
         let check_connections = time::interval(UPGRADE_INTERVAL);
+        let mut reselect = time::interval(RESELECT_INTERVAL);
         n0_future::pin!(check_connections);
 
         loop {
@@ -319,6 +324,11 @@ impl RemoteStateActor {
                 }
                 _ = check_connections.tick() => {
                     self.check_connections();
+                }
+                _ = reselect.tick() => {
+                    if !self.connections.is_empty() {
+                        self.select_path();
+                    }
                 }
                 _ = &mut idle_timeout => {
                     if self.is_idle(&inbox) {

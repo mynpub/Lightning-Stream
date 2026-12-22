@@ -5,6 +5,55 @@ package (from 0.1.14) and the Linux package (from 0.1.12). Dates are UTC.
 
 Lightning Stream is early software. It runs on mainnet; use small amounts.
 
+## 0.2.19 (2026-11-09)
+
+One payment fix, found by a test that failed now and then. The signer changes, and the StartOS package and the
+Umbrel app with it.
+
+- **A win is no longer left unpaid when its invoice runs out in a queue.** When the wallet's node briefly finds no
+  route to a seller, one payment waits for the route and the others to that seller are turned back for a moment and
+  tried again with the same invoice. If that invoice ran out meanwhile, the wallet refused it, as it should, but did
+  not ask the seller for a new one, so the win stayed owed until a later call. Nothing was sent on the lapsed invoice
+  and nothing was lost. The wallet now asks for the seller's next invoice at once and pays the win in the same call.
+- A build fix for newer Rust toolchains (a deprecated call in the inference server's paying slots).
+
+## 0.2.18 (2026-11-08)
+
+Fixes found by a fresh Umbrel paying test and a fresh StartOS box. The wallet UI, the signer and the hashrate
+services change, and the StartOS package and the Umbrel app with them.
+
+- **The signer starts at once on a slow node.** At each start the signer checked its on-chain coins against the
+  node, including a scan of the whole UTXO set, and waited for it. On a box with a slow disk (a StartOS box on a USB
+  SSD) the scan takes minutes: the signer waited 30 seconds at every start, gave up, and left the node scanning. The
+  check now runs after the signer has started, and the scan has the time it needs (up to 30 minutes). The coins it
+  holds are shown as not yet checked until it answers, as before. Private files are now written under a temporary
+  name of their own each time, so two writes at once can't collide.
+- **An ended rental keeps its delivered figure.** A test slice's "What the test slice showed" read 8% when it
+  ended and 2% a few minutes later: with no slice finished, the speed was measured up to now. An ended rental is now
+  measured up to when it ended.
+- **An ended rental's card no longer says "on 0 machines".** The live speed and machine count are left out once
+  it has ended.
+- **The Rent estimate counts the machines you type** when an offer doesn't say how many are free (it counted 1).
+
+## 0.2.17 (2026-11-08)
+
+Hashrate prices in plain units, asked for by a tester, and a fix for StartOS boxes whose node is still syncing. The
+wallet UI and the signer change, and the StartOS package and the Umbrel app with them.
+
+- **Hashrate offers say what a rental costs.** Each offer card already gave the price an hour for 1 TH/s. It now also
+  says each free machine's speed ("7 of 7 machines free, 12.04 TH/s (about 1.72 TH/s each)"), what all the free
+  machines cost for an hour, 12 hours and 24 hours, and, under the Rent form, what the machines and minutes you type
+  come to with the start fee, updated as you type. Asking for more machines than are free counts the free ones, and
+  says so.
+- **StartOS: the web UI no longer restarts every 30 seconds while the node syncs.** The signer writes a readiness file
+  every 5 seconds, and StartOS takes a file older than 20 seconds for a signer that has stopped. Before each write the
+  signer asked the XBT node for its state and waited for the answer, up to 30 seconds. A node busy syncing on a slow
+  disk often answers that late, so the file went stale, and StartOS stopped and started the web UI, the MCP server,
+  the connector and the hashrate renter every 30 seconds, for the whole sync. The node is now asked on a thread of its
+  own: the file is written on time with the last answer, and a node that has not answered for longer than that is
+  shown as not reachable, with how long it has been. Umbrel and Linux did not restart anything, but their readiness
+  file now stays fresh too.
+
 ## 0.2.16 (2026-11-07)
 
 Four small fixes found on a fresh StartOS 0.4.1.2 with Lightning Fork 0.21.6-beta.23:0: the log explains the grant

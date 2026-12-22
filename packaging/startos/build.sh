@@ -2,7 +2,7 @@
 # Build the StartOS package (packaging/startos/lightning-stream: the whole app, as the Umbrel app is) into
 # dist/startos/: lightning-stream_x86_64.s9pk and lightning-stream_aarch64.s9pk. Publishing to a registry is
 # its own step (docs/STARTOS.md): never `make publish`.
-#   - packs the published images the specs pin (packaging/images.lock, ghcr.io/awokenlazarus/<image>:<tag>@<digest>):
+#   - packs the published images the specs pin (packaging/images.lock, git.lazarus-xbt.xyz/awokenlazarus/<image>:<tag>@<digest>):
 #     a .s9pk carries its images, so a server installs it without a registry; pack takes each arch from the local
 #     Docker, so a pinned image missing there is pulled first (by digest);
 #   - start-cli 2.1.0 (START_CLI, default ~/.local/opt/start-cli/start-cli) and the tar2sqfs shim (tools/);

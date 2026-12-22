@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use xbt_gateway::node::{bake_macaroon, checked_macaroon, INFO_OPS, INVOICE_OPS};
 
-use crate::setup::{write_shared, GW_INFO, GW_INVOICES, GW_SIGN, RAIL_MACAROON, RAIL_OPS};
+use crate::setup::{write_shared, GW_INFO, GW_INVOICES, GW_SIGN, OPEN_MACAROON, OPEN_OPS, RAIL_MACAROON, RAIL_OPS};
 
 /// What the gateway's sign key holds: lnd's SignMessage and no other call (a URI permission), so it
 /// can sign the statement that vouches for its link key and nothing that moves coins.
@@ -268,8 +268,26 @@ pub fn make_from_paste(rail_dir: &Path, gw_dir: Option<&Path>, bake: &mut Bake, 
     let mut out = Outcome::default();
     let old = read_record(rail_dir)[RAIL_MACAROON]["root_key_id"].as_str().and_then(|i| i.parse::<u64>().ok())
         .filter(|_| rail_dir.join(RAIL_MACAROON).is_file());
+    // a box's first connection (never a key here before): the open key with it, as [`make_keys`] does for a new install
+    let first = old.is_none() && !rail_dir.join(RAIL_MACAROON).is_file() && !rail_dir.join(OPEN_MACAROON).is_file() && !made_before(rail_dir);
     let id = root_key_id();
     let mac = bake(&RAIL_OPS, id)?;
+    if first {
+        let oid = root_key_id();
+        // before the rail key, so the signer that starts on it finds both; a node that will not bake it leaves the
+        // channel to the owner
+        match bake(&OPEN_OPS, oid) {
+            Ok(m) => match write_shared(rail_dir, OPEN_MACAROON, &m).and_then(|()| record_by(rail_dir, OPEN_MACAROON, oid, &OPEN_OPS, BY_ADDRESS)) {
+                Ok(()) => out.made.push(OPEN_MACAROON.into()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(rail_dir.join(OPEN_MACAROON));
+                    drop_baked(rail_dir, revoke, oid, &mut out);
+                    out.skipped.push((OPEN_MACAROON.into(), e));
+                }
+            },
+            Err(e) => out.skipped.push((OPEN_MACAROON.into(), e)),
+        }
+    }
     if let Err(e) = write_shared(rail_dir, RAIL_MACAROON, &mac) {
         drop_baked(rail_dir, revoke, id, &mut out);
         return Err(e);
@@ -378,6 +396,31 @@ pub fn make_keys(s: &Settings, bake: &mut Bake) -> Result<Outcome, String> {
         if is_off(dir) {
             continue;
         }
+        // a box's first rail key (a new install): the open key with it, and before it, so the signer that starts on the
+        // rail key finds both. A box that pays already is given no wider key by itself; a node that will not bake it
+        // leaves the owner to open the channel in the node's own app
+        // (a box that made its keys before and was disconnected is no new install: reconnecting brings the rail key back alone)
+        let first_rail = s.rail_dir.as_ref() == Some(dir) && !dir.join(RAIL_MACAROON).is_file() && !dir.join(OPEN_MACAROON).is_file() && !made_before(dir)
+            && !s.bake_to.as_ref().is_some_and(|h| h.join(RAIL_MACAROON).is_file() || h.join(OPEN_MACAROON).is_file());
+        if first_rail {
+            let id = root_key_id();
+            match bake(&OPEN_OPS, id) {
+                Ok(mac) => {
+                    match &s.bake_to {
+                        Some(h) => {
+                            record(h, OPEN_MACAROON, id, &OPEN_OPS)?;
+                            write_shared(h, OPEN_MACAROON, &mac)?;
+                        }
+                        None => {
+                            write_shared(dir, OPEN_MACAROON, &mac)?;
+                            record(dir, OPEN_MACAROON, id, &OPEN_OPS)?;
+                        }
+                    }
+                    out.made.push(OPEN_MACAROON.to_string());
+                }
+                Err(e) => out.skipped.push((OPEN_MACAROON.to_string(), e)),
+            }
+        }
         for (file, ops) in files {
             // baked before and not taken yet: the hand-over holds it
             if dir.join(file).is_file() || s.bake_to.as_ref().is_some_and(|h| h.join(file).is_file()) {
@@ -418,8 +461,8 @@ pub fn make_keys(s: &Settings, bake: &mut Bake) -> Result<Outcome, String> {
 }
 
 /// The keys each dir takes from the hand-over folder, by name, each with the permissions it must hold.
-const HANDED: [(bool, &str, &[&str]); 4] =
-    [(true, RAIL_MACAROON, &RAIL_OPS), (false, GW_INVOICES, &INVOICE_OPS), (false, GW_INFO, &INFO_OPS), (false, GW_SIGN, &SIGN_OPS)];
+const HANDED: [(bool, &str, &[&str]); 5] =
+    [(true, OPEN_MACAROON, &OPEN_OPS), (true, RAIL_MACAROON, &RAIL_OPS), (false, GW_INVOICES, &INVOICE_OPS), (false, GW_INFO, &INFO_OPS), (false, GW_SIGN, &SIGN_OPS)];
 
 /// Move the keys baked into the hand-over folder ([`Settings::take_from`]) into their dirs, each with
 /// its record (root key id, permissions), and remove them there. A dir that already has the key (the
@@ -520,7 +563,8 @@ fn read_nofollow(p: &Path) -> Result<Vec<u8>, String> {
 /// A key the node would not bake (the baker says so in the hand-over's record) is not waited for.
 pub fn handover_wanted(s: &Settings) -> bool {
     let said = s.take_from.as_deref().map(read_record).unwrap_or_else(|| json!({}));
-    HANDED.iter().any(|(rail, file, _)| {
+    // the open key comes only with a box's first rail key, and before it: it is never waited for by itself
+    HANDED.iter().filter(|(_, file, _)| *file != OPEN_MACAROON).any(|(rail, file, _)| {
         let dir = if *rail { &s.rail_dir } else { &s.gw_dir };
         dir.as_ref().is_some_and(|d| !is_off(d) && !d.join(file).is_file()) && said[*file]["skipped"].is_null()
     })
@@ -792,7 +836,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let rail = shared_dir(t.path(), "ln");
         let bake = |ops: &[&str], _: u64| -> Result<Vec<u8>, String> { Ok(mac_of(ops)) };
-        make_from_paste(&rail, None, &mut |o, i| bake(o, i), &mut |_| Ok(())).unwrap();
+        // the first connection of a box makes the open key too; it is no key a later paste replaces
+        let o = make_from_paste(&rail, None, &mut |o, i| bake(o, i), &mut |_| Ok(())).unwrap();
+        assert_eq!(o.made, vec![OPEN_MACAROON, RAIL_MACAROON]);
+        assert_eq!(std::fs::read(rail.join(OPEN_MACAROON)).unwrap(), mac_of(&OPEN_OPS));
+        let open_id = read_record(&rail)[OPEN_MACAROON]["root_key_id"].as_str().unwrap().to_string();
+        let root_key_ids = |d: &Path| -> Vec<String> { super::root_key_ids(d).into_iter().filter(|i| *i != open_id).collect() };
         let first = root_key_ids(&rail);
         assert_eq!(first.len(), 1);
         let mut revoked = vec![];
@@ -801,6 +850,7 @@ mod tests {
         let second = root_key_ids(&rail);
         assert_eq!(second.len(), 1);
         assert_ne!(second, first);
+        assert_eq!(read_record(&rail)[OPEN_MACAROON]["root_key_id"].as_str(), Some(open_id.as_str()), "the open key is made once, and stays");
         // the node won't revoke: the old id stays listed, beside the new one
         let o = make_from_paste(&rail, None, &mut |o, i| bake(o, i), &mut |_| Err("node unreachable".into())).unwrap();
         assert_eq!(o.made, vec![RAIL_MACAROON]);
@@ -887,11 +937,13 @@ mod tests {
             asked.push((ops.iter().map(|o| o.to_string()).collect(), id));
             Ok(mac_of(ops))
         }).unwrap();
-        assert_eq!(out.made, vec![RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN]);
+        // a new install: the open key with the first rail key, and before it
+        assert_eq!(out.made, vec![OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN]);
         assert_eq!(asked.iter().map(|(o, _)| o.join(" ")).collect::<Vec<_>>(),
-                   vec![RAIL_OPS.join(" "), INVOICE_OPS.join(" "), INFO_OPS.join(" "), SIGN_OPS.join(" ")]);
+                   vec![OPEN_OPS.join(" "), RAIL_OPS.join(" "), INVOICE_OPS.join(" "), INFO_OPS.join(" "), SIGN_OPS.join(" ")]);
         let ids: std::collections::HashSet<u64> = asked.iter().map(|(_, id)| *id).collect();
-        assert_eq!(ids.len(), 4, "a root key each");
+        assert_eq!(ids.len(), 5, "a root key each");
+        assert_eq!(std::fs::read(rail.join(OPEN_MACAROON)).unwrap(), mac_of(&OPEN_OPS));
         assert!(ids.iter().all(|id| *id != 0));
         assert_eq!(std::fs::read(rail.join(RAIL_MACAROON)).unwrap(), mac_of(&RAIL_OPS));
         assert!(made_by_box(&rail) && made_by_box(&gw));
@@ -1043,8 +1095,8 @@ mod tests {
             ids.push(id);
             Ok(mac_of(ops))
         }).unwrap();
-        assert_eq!(out.made, vec![RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN]);
-        for f in [RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN] {
+        assert_eq!(out.made, vec![OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN]);
+        for f in [OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN] {
             assert!(h.join(f).is_file() && !rail.join(f).exists() && !gw.join(f).exists(), "{f}: the hand-over only");
         }
         // baked and not taken yet: not baked again, and the admin macaroon is not even looked for
@@ -1052,13 +1104,16 @@ mod tests {
         assert_eq!(run(&baker).unwrap().kept, vec!["all"]);
         let mut o = Outcome::default();
         take_handover(&taker, &mut o).unwrap();
-        assert_eq!(o.made, vec![RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN]);
+        assert_eq!(o.made, vec![OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN]);
         assert_eq!(std::fs::read(rail.join(RAIL_MACAROON)).unwrap(), mac_of(&RAIL_OPS));
+        assert_eq!(std::fs::read(rail.join(OPEN_MACAROON)).unwrap(), mac_of(&OPEN_OPS));
         assert_eq!(std::fs::read(gw.join(GW_SIGN)).unwrap(), mac_of(&SIGN_OPS));
-        assert!([RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN].iter().all(|f| !h.join(f).exists()), "moved, not copied");
+        assert!([OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO, GW_SIGN].iter().all(|f| !h.join(f).exists()), "moved, not copied");
         assert!(made_by_box(&rail) && made_by_box(&gw));
-        assert_eq!(root_key_line(&rail, RAIL_MACAROON), format!("root key id {}", ids[0]));
-        assert_eq!(root_key_ids(&gw), { let mut v: Vec<String> = ids[1..].iter().map(u64::to_string).collect(); v.sort(); v });
+        // the open key was baked first
+        assert_eq!(root_key_line(&rail, OPEN_MACAROON), format!("root key id {}", ids[0]));
+        assert_eq!(root_key_line(&rail, RAIL_MACAROON), format!("root key id {}", ids[1]));
+        assert_eq!(root_key_ids(&gw), { let mut v: Vec<String> = ids[2..].iter().map(u64::to_string).collect(); v.sort(); v });
         assert!(!handover_wanted(&taker));
         // every key there: the baker has nothing to do
         assert_eq!(run(&baker).unwrap().kept, vec!["all"]);
@@ -1134,10 +1189,10 @@ mod tests {
                                rail_dir: Some(rail.clone()), gw_dir: Some(gw.clone()), bake_to: Some(h.clone()), take_from: None };
         let taker = Settings { admin: PathBuf::new(), bake_to: None, take_from: Some(h.clone()), ..baker.clone() };
         let out = make_keys(&baker, &mut |ops, _| if ops == &SIGN_OPS[..] { Err("unknown permission".into()) } else { Ok(mac_of(ops)) }).unwrap();
-        assert_eq!(out.made, vec![RAIL_MACAROON, GW_INVOICES, GW_INFO]);
+        assert_eq!(out.made, vec![OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO]);
         let mut o = Outcome::default();
         take_handover(&taker, &mut o).unwrap();
-        assert_eq!(o.made, vec![RAIL_MACAROON, GW_INVOICES, GW_INFO]);
+        assert_eq!(o.made, vec![OPEN_MACAROON, RAIL_MACAROON, GW_INVOICES, GW_INFO]);
         assert!(!gw.join(GW_SIGN).exists());
         assert!(!handover_wanted(&taker), "the taker would watch forever for a key that never comes");
         // a node that bakes it later (the baker's next start): taken then, the skip forgotten
@@ -1211,5 +1266,34 @@ mod tests {
         take_handover(&taker, &mut o).unwrap();
         assert_eq!(o.skipped, vec![(RAIL_MACAROON.to_string(), "already in place".to_string())]);
         assert!(!h.join(RAIL_MACAROON).exists());
+    }
+
+    /// A box that pays already is given no open key by itself: not on an update, not when its other keys are made
+    /// again, and not when the node will not bake one (then the rail key is made all the same).
+    #[test]
+    fn the_open_key_comes_only_with_a_boxs_first_rail_key() {
+        let t = tempfile::tempdir().unwrap();
+        let rail = shared_dir(t.path(), "ln");
+        let s = Settings { rest: "https://node:8080".into(), tls_cert: None, admin: t.path().join("none"), grant: None, bake_to: None, take_from: None,
+                           rail_dir: Some(rail.clone()), gw_dir: None };
+        // an existing box: its rail key is there
+        write_shared(&rail, RAIL_MACAROON, &mac_of(&RAIL_OPS)).unwrap();
+        let out = make_keys(&s, &mut |_, _| panic!("nothing is baked for a box that pays already")).unwrap();
+        assert!(out.made.is_empty() && !rail.join(OPEN_MACAROON).exists());
+        // a new install whose node bakes no such key: the rail key alone, and why is said
+        std::fs::remove_file(rail.join(RAIL_MACAROON)).unwrap();
+        let out = make_keys(&s, &mut |ops, _| if ops == &OPEN_OPS[..] { Err("permission denied".into()) } else { Ok(mac_of(ops)) }).unwrap();
+        assert_eq!(out.made, vec![RAIL_MACAROON]);
+        assert_eq!(out.skipped, vec![(OPEN_MACAROON.to_string(), "permission denied".to_string())]);
+        assert!(!rail.join(OPEN_MACAROON).exists());
+        // the hand-over takes the open key with exactly its permissions, and never waits for it
+        let h = shared_dir(t.path(), "node-keys");
+        let taker = Settings { admin: PathBuf::new(), take_from: Some(h.clone()), ..s.clone() };
+        assert!(!handover_wanted(&taker), "the rail key is there: nothing is waited for");
+        record(&h, OPEN_MACAROON, 9, &OPEN_OPS).unwrap();
+        std::fs::write(h.join(OPEN_MACAROON), mac_of(&["onchain:write", "macaroon:generate"])).unwrap();
+        let mut o = Outcome::default();
+        take_handover(&taker, &mut o).unwrap();
+        assert!(o.made.is_empty() && o.skipped[0].1.contains("refused and removed"), "{o:?}");
     }
 }

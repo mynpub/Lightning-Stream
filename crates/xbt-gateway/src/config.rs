@@ -1070,6 +1070,8 @@ fn route(v: &Value) -> Result<Route, String> {
             "path",
             "methods",
             "free",
+            // the owner's own route, written by hand: the app that writes this file carries it over (it reads nothing else of it)
+            "keep",
             "price",
             "release",
             "forward_headers",
@@ -1120,6 +1122,9 @@ fn route(v: &Value) -> Result<Route, String> {
         }
         _ => return Err(bad("methods is a list with at least one method")),
     };
+    if !matches!(r.get("keep"), None | Some(Value::Bool(_))) {
+        return Err(bad("keep is true or false"));
+    }
     let free = match r.get("free") {
         None => false,
         Some(Value::Bool(b)) => *b,
