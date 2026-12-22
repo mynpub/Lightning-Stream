@@ -4035,8 +4035,10 @@ fn the_simple_sell_page_asks_what_to_sell_and_shows_only_that_kinds_fields() {
     // every page chosen: the whole form, as before
     assert!(br.get("/sell").body.contains("<legend>What is it?</legend>"));
     br.act("/browse", "/advanced", &[("on", "0")]);
-    let form_of = |page: &str| page[page.find("id=\"service-form\"").expect("the form")..].split("</section>").next().unwrap().to_string();
-    let first = form_of(&br.get("/sell").body);
+    let card_of = |page: &str| page[page.find("id=\"service-form\"").expect("the form")..].split("</section>").next().unwrap().to_string();
+    // the fields alone, without the chooser above them (which names every kind)
+    let form_of = |page: &str| { let c = card_of(page); c[c.find("<form").expect("a form")..].to_string() };
+    let first = card_of(&br.get("/sell").body);
     assert!(first.contains("What do you want to sell?") && first.contains("href=\"./sell?kind=files#service-form\"") && first.contains("Share my media server")
             && first.contains("Sell an AI model") && !first.contains("<form") && !first.contains("name=\"address\""), "{first}");
     let files = form_of(&br.get("/sell?kind=files").body);
@@ -4051,7 +4053,7 @@ fn the_simple_sell_page_asks_what_to_sell_and_shows_only_that_kinds_fields() {
     assert!(media.contains("Where your media server is") && media.contains("name=\"app_accounts\"") && media.contains("name=\"app_free\" value=\"/web/\"")
             && media.contains("name=\"price\" value=\"20\"") && !media.contains("Put files") && !media.contains("name=\"input_price\""), "{media}");
     // a kind the chooser does not offer, or none at all: the chooser
-    assert!(form_of(&br.get("/sell?kind=zz").body).contains("What do you want to sell?"));
+    assert!(card_of(&br.get("/sell?kind=zz").body).contains("What do you want to sell?"));
 }
 
 /// The Sell page offers the services it finds on the box, in one click.
@@ -6524,7 +6526,8 @@ fn the_simple_view_has_four_entries_and_advanced_puts_every_page_back() {
     for (href, label) in [("./wallet", "Wallet"), ("./browse", "Shops"), ("./limits", "Limits"), ("./activity", "Activity")] {
         assert!(menu.contains(&format!("<a href=\"{href}\"")) && menu.contains(&format!(">{label}")), "{label} in the menu: {menu}");
     }
-    assert!(!menu.contains(">Sell<") && !menu.contains(">Settings<") && !menu.contains(">Buy<"), "{menu}");
+    // this box can sell: Sell is the fifth entry; the rest stays behind Advanced
+    assert!(menu.contains("<a href=\"./sell\">Sell</a>") && !menu.contains(">Settings<") && !menu.contains(">Buy<"), "{menu}");
     assert!(menu.contains(">Advanced</button>"), "{menu}");
     assert!(wallet.contains("<body class=\"simple\">") && wallet.contains("<nav class=\"bottom-bar\""), "the bar at the bottom");
     assert!(wallet.contains("href=\"./activity\"") && !wallet.contains("<h2>Recent activity</h2>"), "the list of payments has its own page");
