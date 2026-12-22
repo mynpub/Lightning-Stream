@@ -1419,6 +1419,55 @@ impl App {
 
     // --- the page --------------------------------------------------------------------------------
 
+    /// Can the owner add files from the browser: the folder is the app's own (not one the box shares read-only).
+    pub(crate) fn files_addable(&self) -> bool {
+        self.cfg.sell && self.cfg.files.root.is_none()
+    }
+
+    /// `POST /files-upload?name=&offset=&last=`: one piece of a file for the folder sold from ([`crate::files::upload_piece`]).
+    /// With the last piece, the shop's list of files is brought up to date, where files are on sale.
+    pub(crate) fn files_upload(&self, req: &crate::server::Req) -> Resp {
+        if !self.files_addable() {
+            return Resp::json(404, &json!({"ok": false, "reason": "Files cannot be added on this box."}));
+        }
+        let q = |k: &str| req.query.get(k).cloned().unwrap_or_default();
+        let last = q("last") == "1";
+        match crate::files::upload_piece(&self.cfg.files.dir, &q("name"), q("offset").parse().unwrap_or(0), &req.body, last, crate::files::KEEP_FREE) {
+            Ok(size) => {
+                let listed = last && {
+                    let shop = self.shop();
+                    shop.offers.iter().any(|o| o.kind == Kind::Files) && self.commit(&shop, "").is_ok()
+                };
+                Resp::json(200, &json!({"ok": true, "size": size, "listed": listed}))
+            }
+            Err((reason, size)) => Resp::json(409, &json!({"ok": false, "reason": reason, "size": size})),
+        }
+    }
+
+    /// The owner's files: what is in the folder, a way to add more from this device, and to remove one.
+    fn files_card(&self, csrf: &str, token: &str) -> String {
+        let files = crate::files::list(&self.cfg.files.dir);
+        let mut b = String::from("<section class=\"card\" id=\"your-files\"><h2>Your files</h2>");
+        if files.is_empty() {
+            b.push_str("<p>No files yet. Add the films, music or documents you want to share: they are copied onto this box.</p>");
+        } else {
+            b.push_str("<div class=\"scroll\"><table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>");
+            for (name, size) in &files {
+                // only a file at the top of the folder was added here: one in a folder within is left to who put it there
+                let remove = if name.contains('/') { String::new() } else {
+                    format!("<form method=\"post\" action=\"./sell\" class=\"inline\">{csrf}<input type=\"hidden\" name=\"action\" value=\"file_remove\">\
+                        <input type=\"hidden\" name=\"name\" value=\"{}\"><button class=\"link danger\">Remove</button></form>", esc(name))
+                };
+                b.push_str(&format!("<tr><td>{}</td><td>{}</td><td>{remove}</td></tr>", esc(name), crate::files::size_words(*size)));
+            }
+            b.push_str("</tbody></table></div>");
+        }
+        b.push_str(&format!("<div id=\"files-add\" data-token=\"{}\" data-piece=\"{}\"><label>Add files from this device \
+            <input type=\"file\" id=\"files-pick\" multiple></label><p class=\"small\" id=\"files-progress\" aria-live=\"polite\">Choose one or more files. \
+            Keep this page open until they are done; a large film takes a while.</p></div></section>", esc(token), crate::files::PIECE_MOST / 2));
+        b
+    }
+
     pub(crate) fn sell_page(&self, ctx: &Ctx, q: &HashMap<String, String>) -> Resp {
         // `?kind=`: the kind of service picked on the simple view's chooser, shown as that kind's own short form
         if let Some(k) = q.get("kind").filter(|k| q.get("edit").is_none() && Kind::parse(k).is_some()) {
@@ -1660,6 +1709,8 @@ impl App {
                         <select name=\"files_folder\">{options}</select></label>")
                 }
             }
+            None if self.files_addable() => "<p class=\"hint\">Add the files to share under <a href=\"#your-files\">Your files</a>, further down this page. \
+                You can add more, or remove some, at any time.</p>".to_string(),
             None => format!("<p class=\"hint\">Put files in the folder, <code>{}</code>.</p>", esc(&self.cfg.files.dir.display().to_string())),
         };
         let units: String = [Unit::Mib, Unit::Gb, Unit::Request, Unit::Second, Unit::Tokens].iter()
@@ -1785,6 +1836,10 @@ impl App {
             capacity_html,
             if keys { "" } else { " class=\"secondary\"" }, if editing.is_some() { "Save changes" } else { "Add and start selling" },
             if editing.is_some() { "<a href=\"./sell\">Cancel</a>" } else { "" }));
+        }
+        // the owner's files, where files are on sale or are about to be
+        if self.files_addable() && (kind == Kind::Files && from_form.is_some_and(|f| f.contains_key("kind")) || shop.offers.iter().any(|o| o.kind == Kind::Files)) {
+            b.push_str(&self.files_card(&csrf, &ctx.csrf));
         }
 
         // advanced
@@ -2060,6 +2115,9 @@ impl App {
                 self.commit(&shop, if id.is_empty() { "Added." } else { "Changes saved." })
             })(),
             "files_refresh" => self.commit(&shop, "The file list is updated: buyers see what is in the folder now."),
+            "file_remove" if self.files_addable() => crate::files::remove_file(&self.cfg.files.dir, &g("name")).and_then(|_| {
+                if shop.offers.iter().any(|o| o.kind == Kind::Files) { self.commit(&shop, "Removed.") } else { Ok("Removed.".into()) }
+            }),
             "pause" | "resume" | "remove" => {
                 let id = g("id");
                 match shop.offers.iter().position(|o| o.id == id) {

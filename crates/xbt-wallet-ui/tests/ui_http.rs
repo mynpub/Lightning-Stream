@@ -4056,6 +4056,54 @@ fn the_simple_sell_page_asks_what_to_sell_and_shows_only_that_kinds_fields() {
     assert!(card_of(&br.get("/sell?kind=zz").body).contains("What do you want to sell?"));
 }
 
+/// Files to sell are added from the browser: the Files form points at "Your files", a file goes up in pieces (larger
+/// than a form may be) with the page's token in a header, shows in the list, and can be removed. No folder path of
+/// the app's container is shown.
+///
+/// FAILS before: "Put files in the folder, /data/ui/files", with no way to do that from the browser.
+#[test]
+fn files_to_sell_are_added_and_removed_from_the_browser() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let gw = tempfile::tempdir().unwrap();
+    let gwdir = gw.path().to_path_buf();
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().join("files");
+    let d2 = dir.clone();
+    let b = start(json!({}), false, move |c| {
+        c.sell = true;
+        c.gw.dir = gwdir.clone();
+        c.files.dir = d2.clone();
+        c.files.root = None;
+    });
+    let mut br = logged_in(&b);
+    br.act("/browse", "/advanced", &[("on", "0")]);
+    let page = br.get("/sell?kind=files").body;
+    assert!(page.contains("href=\"#your-files\"") && page.contains("id=\"your-files\"") && page.contains("No files yet") && page.contains("id=\"files-pick\""), "{page}");
+    assert!(!page.contains(&dir.display().to_string()) && !page.contains("Put files in the folder"), "no path of the box's inside: {page}");
+    let token = page.split("data-token=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    // without the page's token: nothing is written
+    let r = br.send("POST", "/files-upload?name=film.mkv&offset=0&last=1", Some("x"), &[("x-csrf-token", "nope")]);
+    assert_eq!(r.status, 403, "{}", r.body);
+    // two pieces, the first larger than any form may be
+    let first = "a".repeat(300_000);
+    let r = br.send("POST", "/files-upload?name=film.mkv&offset=0", Some(&first), &[("x-csrf-token", &token)]);
+    assert!(r.status == 200 && r.body.contains("\"size\":300000"), "{} {}", r.status, r.body);
+    assert!(!br.get("/sell?kind=files").body.contains("film.mkv"), "not listed until it is whole");
+    let r = br.send("POST", "/files-upload?name=film.mkv&offset=300000&last=1", Some("end"), &[("x-csrf-token", &token)]);
+    assert!(r.status == 200 && r.body.contains("\"size\":300003"), "{} {}", r.status, r.body);
+    assert_eq!(std::fs::metadata(dir.join("film.mkv")).unwrap().len(), 300_003);
+    // out of step, or a name that is a path: refused in words
+    let r = br.send("POST", "/files-upload?name=film2.mkv&offset=5", Some("x"), &[("x-csrf-token", &token)]);
+    assert!(r.status == 409 && r.body.contains("out of step"), "{} {}", r.status, r.body);
+    let r = br.send("POST", "/files-upload?name=..%2Fx&offset=0&last=1", Some("x"), &[("x-csrf-token", &token)]);
+    assert!(r.status == 409 && r.body.contains("name cannot be used"), "{} {}", r.status, r.body);
+    let page = br.get("/sell?kind=files").body;
+    assert!(page.contains("<td>film.mkv</td>") && page.contains("value=\"file_remove\""), "{page}");
+    let r = br.act("/sell", "/sell", &[("action", "file_remove"), ("name", "film.mkv")]);
+    assert!(br.flash_after(&r).contains("Removed"), "{}", r.body);
+    assert!(!dir.join("film.mkv").exists());
+}
+
 /// The Sell page offers the services it finds on the box, in one click.
 #[test]
 fn the_sell_page_offers_the_services_found_on_the_box() {

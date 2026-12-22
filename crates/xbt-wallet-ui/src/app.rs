@@ -637,6 +637,13 @@ impl App {
             return Resp::redirect(&format!("{}login", to_root(&req.path)));
         };
         let ctx = Ctx { sid, csrf, flash };
+        // a piece of a file the owner adds: its body is the file's bytes, not a form, so its token comes in a header
+        if post && req.path == "/files-upload" && self.cfg.role == Role::Wallet {
+            if !self.auth.check_csrf(&ctx.sid, req.header("x-csrf-token")) {
+                return Resp::json(403, &json!({"ok": false, "reason": "This page is out of date: reload it and try again."}));
+            }
+            return self.files_upload(&req);
+        }
         if post {
             let form = req.form();
             if !self.auth.check_csrf(&ctx.sid, form.get("csrf").map(String::as_str).unwrap_or("")) {
