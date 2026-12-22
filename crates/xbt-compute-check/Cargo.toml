@@ -30,3 +30,4 @@ serde_json.workspace = true
 hex.workspace = true
 getrandom = "0.2"
 libc = "0.2"
+rusqlite = { version = "0.32", features = ["bundled"] }

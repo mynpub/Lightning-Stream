@@ -65,10 +65,17 @@ fn default_retry() -> u64 {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
     /// The gateway, on this machine: its health is the operator's view, for loopback only.
+    /// Optional when `payments_ledger` is set (Path 2 native `pay-lightning`).
+    #[serde(default)]
     pub gateway_url: String,
     /// Its `health_token`, where the gateway is in another container.
     #[serde(default)]
     pub gateway_health_token: Option<String>,
+    /// Optional Path 2 earnings source: `pay-lightning`'s `payments.sqlite3` ledger.
+    /// When set, `charged_msat` sums settled seller receipts from `metered_requests`
+    /// and `metered_invoices` instead of querying a Stream gateway.
+    #[serde(default)]
+    pub payments_ledger: Option<PathBuf>,
     /// The Mesh-LLM node's console, on this machine.
     pub mesh_console_url: String,
     /// The model's id in Mesh-LLM, when it serves more than one.
@@ -535,14 +542,61 @@ pub fn other_sales(services: &Value) -> Option<String> {
     })
 }
 
+/// Reads cumulative settled seller receipts (in msat) from `pay-lightning`'s
+/// `payments.sqlite3` ledger (`metered_invoices` joined with `metered_requests`).
+/// Opened read-only so it never contends with `pay-lightning`'s writer lock.
+pub fn payments_ledger_charged_msat(path: &Path, model: Option<&str>) -> Result<u64, String> {
+    use rusqlite::{Connection, OpenFlags};
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| format!("open payments ledger {}: {e}", path.display()))?;
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let total: i64 = match model {
+        Some(m) => conn
+            .query_row(
+                "SELECT COALESCE(SUM(CASE mi.kind
+                    WHEN 'deposit' THEN mr.deposit_msat
+                    WHEN 'final' THEN mr.remaining_msat
+                    ELSE 0 END), 0)
+                 FROM metered_invoices mi
+                 JOIN metered_requests mr ON mr.id = mi.request_id
+                 WHERE mi.state = 'paid' AND (mr.model = ?1 OR mr.model = '')",
+                [m],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("query payments ledger {}: {e}", path.display()))?,
+        None => conn
+            .query_row(
+                "SELECT COALESCE(SUM(CASE mi.kind
+                    WHEN 'deposit' THEN mr.deposit_msat
+                    WHEN 'final' THEN mr.remaining_msat
+                    ELSE 0 END), 0)
+                 FROM metered_invoices mi
+                 JOIN metered_requests mr ON mr.id = mi.request_id
+                 WHERE mi.state = 'paid'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("query payments ledger {}: {e}", path.display()))?,
+    };
+    u64::try_from(total).map_err(|_| format!("negative total {total} in payments ledger"))
+}
+
 impl World for Live {
     fn charged_msat(&self) -> Result<u64, String> {
+        if let Some(ledger) = &self.cfg.payments_ledger {
+            return payments_ledger_charged_msat(ledger, self.cfg.model.as_deref());
+        }
         let url = format!("{}/x402/ticket/health", self.cfg.gateway_url.trim_end_matches('/'));
         let v = http_json(&url, self.cfg.gateway_health_token.as_deref())?;
         v.get("chargedMsat").and_then(Value::as_str).and_then(|s| s.parse().ok()).ok_or_else(|| "the gateway's health has no chargedMsat".to_string())
     }
 
     fn sells_only_the_model(&self) -> Result<Result<(), String>, String> {
+        if self.cfg.payments_ledger.is_some() {
+            // Path 2 ledger query filters by `cfg.model` directly.
+            return Ok(Ok(()));
+        }
         let v = http_json(&format!("{}/services", self.cfg.gateway_url.trim_end_matches('/')), None)?;
         if v.get("routes").and_then(Value::as_array).is_none() {
             return Err("the gateway's /services lists no routes".into());
@@ -728,7 +782,7 @@ mod tests {
 
     fn cfg() -> Config {
         let lender = |o: &str| Lender { name: String::new(), offer: o.into(), dest: format!("dest-{o}") };
-        Config { gateway_url: String::new(), gateway_health_token: None, mesh_console_url: String::new(), model: None, gguf: PathBuf::new(), signer_sock: PathBuf::new(),
+        Config { gateway_url: String::new(), gateway_health_token: None, payments_ledger: None, mesh_console_url: String::new(), model: None, gguf: PathBuf::new(), signer_sock: PathBuf::new(),
                  ledger: PathBuf::new(), report: None, operator_cut_ppm: 100_000, own_nodes: vec!["own".into()],
                  lenders: [("a".to_string(), lender("offer-a")), ("b".to_string(), lender("offer-b"))].into(), min_payout_sats: 10, fee_base_sats: 5, fee_ppm: 0, interval_s: 1, retry_s: 100 }
     }
@@ -1031,5 +1085,44 @@ mod tests {
         for odd in [json!({"verdict": "allow", "status": "ODD"}), json!({"verdict": "unknown", "rule": "signer_no_answer"}), json!({})] {
             assert!(matches!(paid_of(&odd), Paid::Unknown(_)), "never taken as unpaid: {odd}");
         }
+    }
+
+    #[test]
+    fn payments_ledger_sums_only_paid_deposits_and_finals_for_the_model() {
+        let dir = std::env::temp_dir().join(format!("xbt-p2-ledger-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("payments.sqlite3");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE metered_requests(
+                id TEXT PRIMARY KEY, peer TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
+                pricing TEXT NOT NULL, require_deposit INTEGER NOT NULL,
+                deposit_msat INTEGER NOT NULL, min_payment_msat INTEGER NOT NULL DEFAULT 1000,
+                dispatched INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, outcome TEXT,
+                bill_msat INTEGER, deposit_paid_msat INTEGER NOT NULL DEFAULT 0,
+                remaining_msat INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE metered_invoices(
+                hash TEXT PRIMARY KEY, request_id TEXT NOT NULL, peer TEXT NOT NULL,
+                kind TEXT NOT NULL, invoice TEXT NOT NULL, state TEXT NOT NULL
+             );
+             INSERT INTO metered_requests VALUES ('r1','p1','qwen','{}',1,1000,1000,1,'settled','ok',4500,1000,3500);
+             INSERT INTO metered_invoices VALUES ('h1','r1','p1','deposit','lnbc1','paid');
+             INSERT INTO metered_invoices VALUES ('h2','r1','p1','final','lnbc2','paid');
+             INSERT INTO metered_requests VALUES ('r2','p1','qwen','{}',1,1000,1000,1,'billed','ok',3000,1000,2000);
+             INSERT INTO metered_invoices VALUES ('h3','r2','p1','deposit','lnbc3','paid');
+             INSERT INTO metered_invoices VALUES ('h4','r2','p1','final','lnbc4','unpaid');
+             INSERT INTO metered_requests VALUES ('r3','p1','other','{}',1,2000,1000,1,'settled','ok',7000,2000,5000);
+             INSERT INTO metered_invoices VALUES ('h5','r3','p1','deposit','lnbc5','paid');
+             INSERT INTO metered_invoices VALUES ('h6','r3','p1','final','lnbc6','paid');",
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(payments_ledger_charged_msat(&db, Some("qwen")).unwrap(), 5500);
+        assert_eq!(payments_ledger_charged_msat(&db, Some("other")).unwrap(), 7000);
+        assert_eq!(payments_ledger_charged_msat(&db, None).unwrap(), 12500);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
