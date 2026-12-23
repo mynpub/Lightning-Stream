@@ -857,6 +857,46 @@ fn the_lease_card_asks_the_owners_approval_for_its_one_payment() {
     assert!(!bx.data.path().join("ui").join(xbt_wallet_ui::lease::FILE).exists());
 }
 
+/// Cash out: a box that sells can send what it holds to an address. The page asks the address and amount first; a
+/// quote it holds is shown whole (what arrives, the fee, what leaves) with a form the owner approves for that one
+/// invoice; a press with no approval pays nothing and drops the quote. A box that does not sell is told why not.
+#[test]
+fn cashing_out_shows_what_leaves_and_asks_the_owners_approval_for_its_one_payment() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |c| {
+        c.sell = true;
+        c.lease_shop = Some("npub1kqdrfmfg6mg52sy3ehu4vv7m3fjpa0830rhjdmvqrf09u3t3724q8cwr6a".into());
+    });
+    let mut br = logged_in(&bx);
+    let page = br.get("/cashout").body;
+    assert!(page.contains("id=\"cashout-new\"") && page.contains("See the fee") && !page.contains("data-sign=\"lease\""), "{page}");
+    // what was typed is checked before the seller is asked
+    let r = br.act("/cashout", "/cashout", &[("action", "quote"), ("address", "not an address"), ("sats", "1,000,000")]);
+    assert_eq!(r.location(), "./cashout");
+    assert!(br.flash_after(&r).contains("does not look like an XBT address"));
+    let r = br.act("/cashout", "/cashout", &[("action", "quote"), ("address", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"), ("sats", "lots")]);
+    assert!(br.flash_after(&r).contains("Type the amount in sats"));
+    let exp = xbt_wallet_ui::now() + 600;
+    let hash = "7e".repeat(32);
+    let file = bx.data.path().join("ui").join(xbt_wallet_ui::cashout::FILE);
+    std::fs::write(&file, json!({"invoice": "lnbc1notreal", "payment_hash": hash, "sats": 1000000, "fee_sats": 10000, "total_sats": 1010000,
+        "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "expires": exp, "state": "quoted"}).to_string()).unwrap();
+    let page = br.get("/cashout").body;
+    assert!(page.contains("data-sign=\"lease\"") && page.contains("action=\"./cashout\"") && page.contains(&format!("name=\"payment_hash\" value=\"{hash}\""))
+            && page.contains("name=\"max_sats\" value=\"1030200\"") && page.contains("Send 1,000,000 sats") && page.contains("<strong>1,010,000 sats</strong>")
+            && page.contains("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4") && !page.contains("See the fee"), "{page}");
+    let r = br.act("/cashout", "/cashout", &[("action", "pay"), ("signature", "")]);
+    assert_eq!(r.location(), "./cashout");
+    let said = br.flash_after(&r);
+    assert!(said.contains("Nothing was paid and nothing was sent"), "{said}");
+    assert!(!file.exists());
+    // a box that does not sell: no form, and why
+    let bx = start(json!({}), true, |_| {});
+    let mut br = logged_in(&bx);
+    let page = br.get("/cashout").body;
+    assert!(page.contains("for a box that sells") && !page.contains("See the fee"), "{page}");
+}
+
 /// The first run in the simple view is one press: the PIN form shows the starter limits, and setting the PIN signs
 /// them with it, so the owner never opens the page of rules. Rules that pay already are left as they are.
 #[test]
@@ -4018,6 +4058,92 @@ fn allowing_a_seller_fills_in_the_spending_rules_for_one_signature() {
     assert!(!page.contains("Allow seller.example to be paid"));
 }
 
+/// The simple view's Sell asks first what to sell, then shows only that kind's few fields with a usual price filled
+/// in: nothing of a media server on the Files form, and an AI model's own example where its address goes.
+///
+/// FAILS before: every kind's fields at once, 20 sat a MiB and a Jellyfin address whatever was picked.
+#[test]
+fn the_simple_sell_page_asks_what_to_sell_and_shows_only_that_kinds_fields() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let gw = tempfile::tempdir().unwrap();
+    let gwdir = gw.path().to_path_buf();
+    let b = start(json!({}), false, |c| {
+        c.sell = true;
+        c.gw.dir = gwdir.clone();
+    });
+    let mut br = logged_in(&b);
+    // every page chosen: the whole form, as before
+    assert!(br.get("/sell").body.contains("<legend>What is it?</legend>"));
+    br.act("/browse", "/advanced", &[("on", "0")]);
+    let card_of = |page: &str| page[page.find("id=\"service-form\"").expect("the form")..].split("</section>").next().unwrap().to_string();
+    // the fields alone, without the chooser above them (which names every kind)
+    let form_of = |page: &str| { let c = card_of(page); c[c.find("<form").expect("a form")..].to_string() };
+    let first = card_of(&br.get("/sell").body);
+    assert!(first.contains("What do you want to sell?") && first.contains("href=\"./sell?kind=files#service-form\"") && first.contains("Share my media server")
+            && first.contains("Sell an AI model") && !first.contains("<form") && !first.contains("name=\"address\""), "{first}");
+    let files = form_of(&br.get("/sell?kind=files").body);
+    assert!(files.contains("name=\"kind\" value=\"files\"") && files.contains("name=\"price\" value=\"1000\"") && files.contains("value=\"gb\" selected"), "{files}");
+    for not in ["name=\"address\"", "Jellyfin API key", "name=\"input_price\"", "name=\"app_deny\"", "name=\"paths\"", "jellyfin:8096"] {
+        assert!(!files.contains(not), "{not} is not for files: {files}");
+    }
+    let ai = form_of(&br.get("/sell?kind=ai").body);
+    assert!(ai.contains("name=\"kind\" value=\"ai\"") && ai.contains("placeholder=\"http://ollama:11434\"") && ai.contains("name=\"price\" value=\"10\"")
+            && ai.contains("name=\"input_price\"") && !ai.contains("Jellyfin") && !ai.contains("Put files"), "{ai}");
+    let media = form_of(&br.get("/sell?kind=media").body);
+    assert!(media.contains("Where your media server is") && media.contains("name=\"app_accounts\"") && media.contains("name=\"app_free\" value=\"/web/\"")
+            && media.contains("name=\"price\" value=\"20\"") && !media.contains("Put files") && !media.contains("name=\"input_price\""), "{media}");
+    // a kind the chooser does not offer, or none at all: the chooser
+    assert!(card_of(&br.get("/sell?kind=zz").body).contains("What do you want to sell?"));
+}
+
+/// Files to sell are added from the browser: the Files form points at "Your files", a file goes up in pieces (larger
+/// than a form may be) with the page's token in a header, shows in the list, and can be removed. No folder path of
+/// the app's container is shown.
+///
+/// FAILS before: "Put files in the folder, /data/ui/files", with no way to do that from the browser.
+#[test]
+fn files_to_sell_are_added_and_removed_from_the_browser() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let gw = tempfile::tempdir().unwrap();
+    let gwdir = gw.path().to_path_buf();
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().join("files");
+    let d2 = dir.clone();
+    let b = start(json!({}), false, move |c| {
+        c.sell = true;
+        c.gw.dir = gwdir.clone();
+        c.files.dir = d2.clone();
+        c.files.root = None;
+    });
+    let mut br = logged_in(&b);
+    br.act("/browse", "/advanced", &[("on", "0")]);
+    let page = br.get("/sell?kind=files").body;
+    assert!(page.contains("href=\"#your-files\"") && page.contains("id=\"your-files\"") && page.contains("No files yet") && page.contains("id=\"files-pick\""), "{page}");
+    assert!(!page.contains(&dir.display().to_string()) && !page.contains("Put files in the folder"), "no path of the box's inside: {page}");
+    let token = page.split("data-token=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    // without the page's token: nothing is written
+    let r = br.send("POST", "/files-upload?name=film.mkv&offset=0&last=1", Some("x"), &[("x-csrf-token", "nope")]);
+    assert_eq!(r.status, 403, "{}", r.body);
+    // two pieces, the first larger than any form may be
+    let first = "a".repeat(300_000);
+    let r = br.send("POST", "/files-upload?name=film.mkv&offset=0", Some(&first), &[("x-csrf-token", &token)]);
+    assert!(r.status == 200 && r.body.contains("\"size\":300000"), "{} {}", r.status, r.body);
+    assert!(!br.get("/sell?kind=files").body.contains("film.mkv"), "not listed until it is whole");
+    let r = br.send("POST", "/files-upload?name=film.mkv&offset=300000&last=1", Some("end"), &[("x-csrf-token", &token)]);
+    assert!(r.status == 200 && r.body.contains("\"size\":300003"), "{} {}", r.status, r.body);
+    assert_eq!(std::fs::metadata(dir.join("film.mkv")).unwrap().len(), 300_003);
+    // out of step, or a name that is a path: refused in words
+    let r = br.send("POST", "/files-upload?name=film2.mkv&offset=5", Some("x"), &[("x-csrf-token", &token)]);
+    assert!(r.status == 409 && r.body.contains("out of step"), "{} {}", r.status, r.body);
+    let r = br.send("POST", "/files-upload?name=..%2Fx&offset=0&last=1", Some("x"), &[("x-csrf-token", &token)]);
+    assert!(r.status == 409 && r.body.contains("name cannot be used"), "{} {}", r.status, r.body);
+    let page = br.get("/sell?kind=files").body;
+    assert!(page.contains("<td>film.mkv</td>") && page.contains("value=\"file_remove\""), "{page}");
+    let r = br.act("/sell", "/sell", &[("action", "file_remove"), ("name", "film.mkv")]);
+    assert!(br.flash_after(&r).contains("Removed"), "{}", r.body);
+    assert!(!dir.join("film.mkv").exists());
+}
+
 /// The Sell page offers the services it finds on the box, in one click.
 #[test]
 fn the_sell_page_offers_the_services_found_on_the_box() {
@@ -6466,7 +6592,13 @@ fn the_simple_view_has_four_entries_and_advanced_puts_every_page_back() {
     let mut fb = logged_in(&fresh);
     let home = fb.get("/wallet").body;
     let menu = &home[home.find("id=\"site-nav\"").unwrap()..home.find("</header>").unwrap()];
-    assert!(!menu.contains(">Sell<") && home.contains("class=\"bottom-bar\""), "{menu}");
+    // a box that can sell has Sell as the fifth entry; one that cannot has the four
+    assert!(menu.contains("<a href=\"./sell\"") && home.contains("class=\"bottom-bar\""), "{menu}");
+    {
+        let buyer = start_fresh(Rig::new(json!({}), false), |_| {});
+        let page = logged_in(&buyer).get("/wallet").body;
+        assert!(!page[page.find("id=\"site-nav\"").unwrap()..page.find("</header>").unwrap()].contains("./sell"), "a box that only buys: no Sell");
+    }
     let bx = start(json!({}), false, |c| c.sell = true);
     let mut br = logged_in(&bx);
     let menu_of = |page: &str| page[page.find("id=\"site-nav\"").unwrap()..page.find("</header>").unwrap()].to_string();
@@ -6482,7 +6614,8 @@ fn the_simple_view_has_four_entries_and_advanced_puts_every_page_back() {
     for (href, label) in [("./wallet", "Wallet"), ("./browse", "Shops"), ("./limits", "Limits"), ("./activity", "Activity")] {
         assert!(menu.contains(&format!("<a href=\"{href}\"")) && menu.contains(&format!(">{label}")), "{label} in the menu: {menu}");
     }
-    assert!(!menu.contains(">Sell<") && !menu.contains(">Settings<") && !menu.contains(">Buy<"), "{menu}");
+    // this box can sell: Sell is the fifth entry; the rest stays behind Advanced
+    assert!(menu.contains("<a href=\"./sell\">Sell</a>") && !menu.contains(">Settings<") && !menu.contains(">Buy<"), "{menu}");
     assert!(menu.contains(">Advanced</button>"), "{menu}");
     assert!(wallet.contains("<body class=\"simple\">") && wallet.contains("<nav class=\"bottom-bar\""), "the bar at the bottom");
     assert!(wallet.contains("href=\"./activity\"") && !wallet.contains("<h2>Recent activity</h2>"), "the list of payments has its own page");

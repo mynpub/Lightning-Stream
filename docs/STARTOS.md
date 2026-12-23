@@ -86,4 +86,4 @@ shop's keys there if you made them.
 ## Contact
 
 The registry is run by the Lightning Stream project. Questions and problems: open an issue at
-https://github.com/AwokenLazarus/Lightning-Stream/issues.
+https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/issues.

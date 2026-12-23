@@ -1207,9 +1207,10 @@ impl Signer {
         self.reopen_step()
     }
 
-    /// The watcher's part after a channel closed: a coin that came back from a channel this signer opened goes into
-    /// one new private channel to the same peer, at the address the owner signed for when that channel was ordered.
-    /// Nothing else can be spent this way: not a coin from anywhere else, not to another peer. A coin under
+    /// The watcher's part after a channel closed: a coin that came back from a channel with a node this signer opened
+    /// a channel to (whoever opened the closed one) goes into one new private channel to that node, at the address the
+    /// owner signed for when the app's own channel was ordered. Nothing else can be spent this way: not a coin from a
+    /// channel with any other node, not to another peer. A coin under
     /// [`REOPEN_MIN_SATS`] is left, and so is everything after [`REOPEN_WEEK_MOST`] reopenings in a week (a peer that
     /// keeps closing would otherwise cost a fee each time). `Some`: what it did, for the watcher's log.
     pub(crate) fn reopen_step(&self) -> Option<Value> {
@@ -1236,7 +1237,9 @@ impl Signer {
         let done = self.funding.reopens();
         let coin = back.iter().find_map(|c| {
             let from = format!("{}:{}", str_or_empty(c.get("txid")), py_int(c.get("vout")).unwrap_or(-1));
-            let (_, peer, host) = channels.iter().find(|(f, p, h)| c["channel_txid"].as_str() == Some(f.as_str()) && c["peer"].as_str() == Some(p.as_str()) && !h.is_empty())?;
+            // from any channel with a node the app itself opened one to: also one that node opened to here (bought room),
+            // whose coins are what the box earned through it
+            let (_, peer, host) = channels.iter().find(|(_, p, h)| c["peer"].as_str() == Some(p.as_str()) && !h.is_empty())?;
             (py_int(c.get("sats")).unwrap_or(0) >= REOPEN_MIN_SATS && py_int(c.get("confirmations")).unwrap_or(0) >= 1
                 && !done.iter().any(|d| d["from"].as_str() == Some(from.as_str()))).then(|| (c.clone(), from, peer.clone(), host.clone()))
         });

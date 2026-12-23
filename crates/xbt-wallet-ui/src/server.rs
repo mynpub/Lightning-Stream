@@ -180,7 +180,11 @@ fn foreign_refused(method: &str, target: &str, base: &str, headers: &[(String, S
 }
 
 impl xbt_svc::http::Handler for Ui {
-    fn body_limit(&self, _method: &str, _target: &str) -> usize {
+    fn body_limit(&self, method: &str, target: &str) -> usize {
+        // a piece of a file the owner adds to the folder they sell from: larger than a form, and nothing else is
+        if method.eq_ignore_ascii_case("POST") && target.split('?').next().is_some_and(|p| p.ends_with("/files-upload")) {
+            return crate::files::PIECE_MOST;
+        }
         MAX_BODY
     }
 

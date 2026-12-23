@@ -1419,7 +1419,62 @@ impl App {
 
     // --- the page --------------------------------------------------------------------------------
 
+    /// Can the owner add files from the browser: the folder is the app's own (not one the box shares read-only).
+    pub(crate) fn files_addable(&self) -> bool {
+        self.cfg.sell && self.cfg.files.root.is_none()
+    }
+
+    /// `POST /files-upload?name=&offset=&last=`: one piece of a file for the folder sold from ([`crate::files::upload_piece`]).
+    /// With the last piece, the shop's list of files is brought up to date, where files are on sale.
+    pub(crate) fn files_upload(&self, req: &crate::server::Req) -> Resp {
+        if !self.files_addable() {
+            return Resp::json(404, &json!({"ok": false, "reason": "Files cannot be added on this box."}));
+        }
+        let q = |k: &str| req.query.get(k).cloned().unwrap_or_default();
+        let last = q("last") == "1";
+        match crate::files::upload_piece(&self.cfg.files.dir, &q("name"), q("offset").parse().unwrap_or(0), &req.body, last, crate::files::KEEP_FREE) {
+            Ok(size) => {
+                let listed = last && {
+                    let shop = self.shop();
+                    shop.offers.iter().any(|o| o.kind == Kind::Files) && self.commit(&shop, "").is_ok()
+                };
+                Resp::json(200, &json!({"ok": true, "size": size, "listed": listed}))
+            }
+            Err((reason, size)) => Resp::json(409, &json!({"ok": false, "reason": reason, "size": size})),
+        }
+    }
+
+    /// The owner's files: what is in the folder, a way to add more from this device, and to remove one.
+    fn files_card(&self, csrf: &str, token: &str) -> String {
+        crate::files::clear_stale_parts(&self.cfg.files.dir, crate::files::PART_STALE_S);
+        let files = crate::files::list(&self.cfg.files.dir);
+        let mut b = String::from("<section class=\"card\" id=\"your-files\"><h2>Your files</h2>");
+        if files.is_empty() {
+            b.push_str("<p>No files yet. Add the films, music or documents you want to share: they are copied onto this box.</p>");
+        } else {
+            b.push_str("<div class=\"scroll\"><table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>");
+            for (name, size) in &files {
+                // only a file at the top of the folder was added here: one in a folder within is left to who put it there
+                let remove = if name.contains('/') { String::new() } else {
+                    format!("<form method=\"post\" action=\"./sell\" class=\"inline\">{csrf}<input type=\"hidden\" name=\"action\" value=\"file_remove\">\
+                        <input type=\"hidden\" name=\"name\" value=\"{}\"><button class=\"link danger\">Remove</button></form>", esc(name))
+                };
+                b.push_str(&format!("<tr><td>{}</td><td>{}</td><td>{remove}</td></tr>", esc(name), crate::files::size_words(*size)));
+            }
+            b.push_str("</tbody></table></div>");
+        }
+        b.push_str(&format!("<div id=\"files-add\" data-token=\"{}\" data-piece=\"{}\"><label>Add files from this device \
+            <input type=\"file\" id=\"files-pick\" multiple></label><p class=\"small\" id=\"files-progress\" aria-live=\"polite\">Choose one or more files. \
+            Keep this page open until they are done; a large film takes a while.</p></div></section>", esc(token), crate::files::PIECE_MOST / 2));
+        b
+    }
+
     pub(crate) fn sell_page(&self, ctx: &Ctx, q: &HashMap<String, String>) -> Resp {
+        // `?kind=`: the kind of service picked on the simple view's chooser, shown as that kind's own short form
+        if let Some(k) = q.get("kind").filter(|k| q.get("edit").is_none() && Kind::parse(k).is_some()) {
+            let picked = HashMap::from([("action".to_string(), "service".to_string()), ("kind".to_string(), k.clone())]);
+            return self.sell_html(ctx, None, Some((&picked, String::new())));
+        }
         self.sell_html(ctx, q.get("edit").map(String::as_str), None)
     }
 
@@ -1432,7 +1487,11 @@ impl App {
         let csrf = App::csrf_input(ctx);
         let mut b = format!("<section class=\"status {}\" aria-live=\"polite\"><p class=\"status-head\">{}</p>{}</section>",
                             status.class, esc(&status.headline), if status.next.is_empty() { String::new() } else { format!("<p>{}</p>", esc(&status.next)) });
-        if let Some((_, e)) = &sent {
+        // what the shop has earned, from the shop itself (its own count of what buyers were charged)
+        b.push_str(&earned_html(self.cfg.gw.health().and_then(Result::ok).filter(|(code, _)| *code == 200)
+            .and_then(|(_, body)| serde_json::from_str::<Value>(&body).ok()).as_ref(), self.can_cash_out()));
+        // (nothing to say where the form is only shown for a kind picked: no error came with it)
+        if let Some((_, e)) = sent.as_ref().filter(|(_, e)| !e.is_empty()) {
             b.push_str(&App::error_box(e));
         }
 
@@ -1654,11 +1713,62 @@ impl App {
                         <select name=\"files_folder\">{options}</select></label>")
                 }
             }
+            None if self.files_addable() => "<p class=\"hint\">Add the files to share under <a href=\"#your-files\">Your files</a>, further down this page. \
+                You can add more, or remove some, at any time.</p>".to_string(),
             None => format!("<p class=\"hint\">Put files in the folder, <code>{}</code>.</p>", esc(&self.cfg.files.dir.display().to_string())),
         };
         let units: String = [Unit::Mib, Unit::Gb, Unit::Request, Unit::Second, Unit::Tokens].iter()
             .map(|u| format!("<option value=\"{}\"{}>{}</option>", u.id(), if *u == unit { " selected" } else { "" }, u.words())).collect();
         let titles = editing.map(|o| o.titles.iter().map(|(t, u)| format!("{t} | {u}")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        // the simple view, adding: first what to sell, then only that kind's few fields, with a usual price filled in
+        let slim = self.simple() && editing.is_none();
+        if slim {
+            let picked = from_form.is_some_and(|f| f.contains_key("kind")) && matches!(kind, Kind::Files | Kind::Media | Kind::Ai);
+            let tiles: String = [(Kind::Files, "Share files", "Films, music, documents: buyers download them or play them, and pay for what they take."),
+                                 (Kind::Media, "Share my media server", "Your Jellyfin or Plex, as a streaming service for buyers."),
+                                 (Kind::Ai, "Sell an AI model", "A model running on this box or your network, paid by the answer.")].iter().map(|(k, title, what)|
+                format!("<a class=\"choice\" href=\"./sell?kind={}#service-form\"{}><span><strong>{title}</strong><small>{what}</small></span></a>",
+                        k.id(), if picked && *k == kind { " aria-current=\"true\"" } else { "" })).collect::<String>()
+                + if self.cfg.hash.hasher.is_some() {
+                    "<a class=\"choice\" href=\"./sell-hashrate\"><span><strong>Rent out my miners</strong><small>Hashrate, by the piece of work.</small></span></a>"
+                } else { "" };
+            b.push_str(&format!("<section class=\"card primary\" id=\"service-form\"><h2>{}</h2><div class=\"choices\">{tiles}</div>",
+                                if picked { "Add a service" } else { "What do you want to sell?" }));
+            if picked {
+                let address = if kind == Kind::Files { String::new() } else {
+                    format!("<label>{} <input name=\"address\" value=\"{}\" pattern=\"http://[^ ?#@]+\" inputmode=\"url\" class=\"mono\" list=\"found-services\" \
+                        required placeholder=\"{}\"></label>{}",
+                        if kind == Kind::Media { "Where your media server is: its address on your network" } else { "Where the model answers: its address on your network" },
+                        esc(&fv("address", String::new())), kind.example(), {
+                            // what the box found; with nothing found, an example of this kind (not another platform's, or another kind's)
+                            let found = self.found_services();
+                            if found.is_empty() {
+                                format!("<p class=\"hint\">The address you open it at from another device at home, up to the port: for example <code>{}</code>.</p>",
+                                        if kind == Kind::Media { "http://192.168.1.20:8096" } else { "http://192.168.1.20:11434" })
+                            } else { found_html(&found) }
+                        })
+                };
+                let hidden = match kind {
+                    Kind::Media => format!("<input type=\"hidden\" name=\"app_live\" value=\"1\"><input type=\"hidden\" name=\"app_free\" value=\"{}\">", esc(DEFAULT_FREE_PATHS)),
+                    _ => String::new(),
+                };
+                let ai_in = if kind != Kind::Ai { String::new() } else {
+                    format!("<details><summary>Also charge for the question</summary><label>Sats per 1,000 tokens of the question <small>(empty: free, the usual)</small>\
+                        <input name=\"input_price\" value=\"{}\" inputmode=\"decimal\"></label></details>", esc(&fv("input_price", String::new())))
+                };
+                b.push_str(&format!("<form method=\"post\" action=\"./sell\">{csrf}<input type=\"hidden\" name=\"action\" value=\"service\">\
+                    <input type=\"hidden\" name=\"id\" value=\"\"><input type=\"hidden\" name=\"kind\" value=\"{}\"><input type=\"hidden\" name=\"strip\" value=\"1\">{hidden}\
+                    {}{address}{}\
+                    <div class=\"price-row\"><label>Price in sats<input name=\"price\" value=\"{}\" required inputmode=\"decimal\" pattern=\"[0-9][0-9,]*(\\.[0-9]{{1,3}})?|\\.[0-9]{{1,3}}\" \
+                    title=\"A number of sats, like 20 or 0.5\"></label><label>for each<select name=\"unit\">{units}</select></label></div>\
+                    <p class=\"hint\">A usual price is filled in. You can change it now or at any time.</p>{ai_in}\
+                    <label>Name, as buyers see it <small>(optional)</small><input name=\"name\" value=\"{}\" maxlength=\"120\" placeholder=\"{}\"></label>\
+                    <div class=\"row\"><button{}>Add and start selling</button></div></form>",
+                    kind.id(), if kind == Kind::Files { files_where.as_str() } else { "" }, if kind == Kind::Media { accounts_html.as_str() } else { "" },
+                    esc(&fv("price", sug_price.to_string())), esc(&fv("name", String::new())), kind.words(), if keys { "" } else { " class=\"secondary\"" }));
+            }
+            b.push_str("</section>");
+        } else {
         b.push_str(&format!("<section class=\"card primary\" id=\"service-form\"><h2>{}</h2><form method=\"post\" action=\"./sell\">{csrf}\
             <input type=\"hidden\" name=\"action\" value=\"service\"><input type=\"hidden\" name=\"id\" value=\"{}\">\
             <fieldset class=\"choices\"><legend>What is it?</legend>{kinds}</fieldset>\
@@ -1730,6 +1840,11 @@ impl App {
             capacity_html,
             if keys { "" } else { " class=\"secondary\"" }, if editing.is_some() { "Save changes" } else { "Add and start selling" },
             if editing.is_some() { "<a href=\"./sell\">Cancel</a>" } else { "" }));
+        }
+        // the owner's files, where files are on sale or are about to be
+        if self.files_addable() && (kind == Kind::Files && from_form.is_some_and(|f| f.contains_key("kind")) || shop.offers.iter().any(|o| o.kind == Kind::Files)) {
+            b.push_str(&self.files_card(&csrf, &ctx.csrf));
+        }
 
         // advanced
         let (ms, spa, mh) = shop.caps.unwrap_or(if main { (MAINNET_CAPS.0.into(), MAINNET_CAPS.1.into(), MAINNET_CAPS.2.into()) }
@@ -2004,6 +2119,9 @@ impl App {
                 self.commit(&shop, if id.is_empty() { "Added." } else { "Changes saved." })
             })(),
             "files_refresh" => self.commit(&shop, "The file list is updated: buyers see what is in the folder now."),
+            "file_remove" if self.files_addable() => crate::files::remove_file(&self.cfg.files.dir, &g("name")).and_then(|_| {
+                if shop.offers.iter().any(|o| o.kind == Kind::Files) { self.commit(&shop, "Removed.") } else { Ok("Removed.".into()) }
+            }),
             "pause" | "resume" | "remove" => {
                 let id = g("id");
                 match shop.offers.iter().position(|o| o.id == id) {
@@ -2105,6 +2223,37 @@ fn answers(url: &str) -> bool {
 }
 
 /// The services found on this box, as suggestions for the address field and one-click fills.
+/// The Sell page's line on what the shop earned in all, from the shop's own report (`chargedMsat`, `settled`): nothing
+/// where the shop cannot be asked or has sold nothing yet.
+pub fn earned_html(health: Option<&Value>, cash_out: bool) -> String {
+    let Some(h) = health else { return String::new() };
+    let msat = h["chargedMsat"].as_str().and_then(|m| m.parse::<u64>().ok()).or(h["chargedMsat"].as_u64()).unwrap_or(0);
+    if msat < 1000 {
+        return String::new();
+    }
+    let payments = h["settled"].as_u64().unwrap_or(0);
+    format!("<section class=\"card\" id=\"earned\"><h2>Earned</h2><p>Your shop has earned <strong class=\"money\">{} sats</strong> in all{}. \
+        It is in your <a href=\"./wallet\">Wallet</a> already: you can spend it in other shops{}.</p></section>",
+        crate::html::group3(msat / 1000), if payments > 0 { format!(", in {payments} payment{}", if payments == 1 { "" } else { "s" }) } else { String::new() },
+        if cash_out { ", or <a href=\"./cashout\">cash it out</a> to an address of yours" } else { "" })
+}
+
+#[cfg(test)]
+mod earned_tests {
+    use serde_json::json;
+
+    #[test]
+    fn what_the_shop_earned_is_said_once_it_earned_something() {
+        assert_eq!(super::earned_html(None, true), "");
+        assert_eq!(super::earned_html(Some(&json!({"chargedMsat": "999", "settled": 1})), true), "");
+        let h = super::earned_html(Some(&json!({"chargedMsat": "1234567890", "settled": 41})), false);
+        assert!(h.contains("1,234,567 sats</strong> in all, in 41 payments") && h.contains("id=\"earned\""), "{h}");
+        assert!(!h.contains("cashout"));
+        let h = super::earned_html(Some(&json!({"chargedMsat": 5000, "settled": 1})), true);
+        assert!(h.contains("5 sats</strong> in all, in 1 payment.") && h.contains("href=\"./cashout\">cash it out</a>"), "{h}");
+    }
+}
+
 fn found_html(found: &[(String, String)]) -> String {
     if found.is_empty() {
         return "<p class=\"hint\">On Umbrel and StartOS this is the app's own address on the box, such as <code>http://jellyfin_server_1:8096</code>.</p>".into();

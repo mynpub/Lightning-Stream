@@ -36,7 +36,7 @@ sudo apt-get install -y git curl build-essential python3 ffmpeg
 # Docker Engine and the compose plugin: https://docs.docker.com/engine/install/
 # (or Ubuntu's own: sudo apt-get install -y docker.io docker-compose-v2)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-git clone https://github.com/AwokenLazarus/Lightning-Stream.git
+git clone https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream.git
 cd Lightning-Stream
 git rev-parse --short HEAD       # note it: your report needs it
 ulimit -n 4096                   # the tests open many connections at once
@@ -95,7 +95,7 @@ wallet booked must agree to the millisat. Things worth trying beyond that:
 
 ## How to report
 
-Open an issue at <https://github.com/AwokenLazarus/Lightning-Stream/issues> with:
+Open an issue at <https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/issues> with:
 
 - the report file the script wrote (`run/<name>.json`) and, for a failure, the end of its `.log`;
 - the commit id (`git rev-parse HEAD`): the reports do not record it;
