@@ -1446,6 +1446,7 @@ impl App {
 
     /// The owner's files: what is in the folder, a way to add more from this device, and to remove one.
     fn files_card(&self, csrf: &str, token: &str) -> String {
+        crate::files::clear_stale_parts(&self.cfg.files.dir, crate::files::PART_STALE_S);
         let files = crate::files::list(&self.cfg.files.dir);
         let mut b = String::from("<section class=\"card\" id=\"your-files\"><h2>Your files</h2>");
         if files.is_empty() {
