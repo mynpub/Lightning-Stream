@@ -154,7 +154,7 @@ impl App {
                 to an ordinary address from here. What you added yourself is spent in shops.</p>\
                 <p><a class=\"button-link primary\" href=\"./sell\">Open Sell</a></p></section>".into());
         }
-        let can_send = self.call("ln_status", json!({})).ok().and_then(|ln| crate::pay_feedback::spendable_sats(&ln)).map(|c| c as i64);
+        let can_send = self.call("ln_status", json!({})).ok().and_then(|ln| crate::pay_feedback::spendable_sats(&ln));
         let kept = self.cashout_kept();
         let pay_form = kept.as_ref().filter(|l| l["state"] == "quoted").map(|l| {
             let (hash, max, exp) = (l["payment_hash"].as_str().unwrap_or("").to_string(), crate::lease::pay_ceiling(l["total_sats"].as_i64().unwrap_or(0)), l["expires"].as_i64().unwrap_or(0));
