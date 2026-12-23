@@ -35,7 +35,8 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$T
   -out "$T/cred/tls.crt" -days 1 -subj /CN=blake2b-node -addext subjectAltName=DNS:blake2b-node 2>/dev/null
 echo 'TestPassw0rd-abc' > "$T/cred/ui-password"
 echo 'abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual' > "$T/run/seed.txt"
-sed "s|127.0.0.1:8482|127.0.0.1:18482|" "$proxy" > "$T/proxy.conf"
+sed -e "s|127.0.0.1:8482|127.0.0.1:18482|" -e "s|/run/lightning-stream-web|$T/run|g" "$proxy" > "$T/proxy.conf"
+: > "$T/run/proxy-login.conf"
 sed -e "s|/run/credentials/lightning-stream-web.service|$T/cred|g" -e "s|/run/lightning-stream-web|$T/run|g" \
   -e "s|listen 8443|listen 18443|" -e "s|listen \[::\]:8443|listen [::]:18443|" \
   -e "s|127.0.0.1:443/|127.0.0.1:18444/|" -e "s|$proxy|$T/proxy.conf|g" "$conf" > "$T/nginx.conf"
