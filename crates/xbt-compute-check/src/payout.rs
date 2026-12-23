@@ -594,7 +594,7 @@ impl World for Live {
 
     fn sells_only_the_model(&self) -> Result<Result<(), String>, String> {
         if self.cfg.payments_ledger.is_some() {
-            // Path 2 ledger query filters by `cfg.model` directly.
+            // The query takes only `cfg.model`, which `check_source` requires.
             return Ok(Ok(()));
         }
         let v = http_json(&format!("{}/services", self.cfg.gateway_url.trim_end_matches('/')), None)?;
@@ -656,10 +656,25 @@ pub fn paid_of(v: &Value) -> Paid {
     }
 }
 
+impl Config {
+    /// Where the earnings are read from. `payments_ledger` holds every model the node sells, so without
+    /// the model's id the lenders of one would be paid from the sales of another.
+    fn check_source(&self) -> Result<(), String> {
+        let named = self.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+        match (&self.payments_ledger, self.gateway_url.trim().is_empty()) {
+            (Some(_), false) => Err("set gateway_url or payments_ledger, not both".into()),
+            (Some(_), true) if !named => Err("payments_ledger needs model, the id of the model the lenders serve".into()),
+            (None, true) => Err("gateway_url is needed, or payments_ledger for a node that sells through pay-lightning".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Reads the config and fills in each lender's name for the wallet.
 pub fn load_config(path: &Path) -> Result<Config, String> {
     let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut cfg: Config = serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display()))?;
+    cfg.check_source().map_err(|e| format!("{}: {e}", path.display()))?;
     for (node, l) in &mut cfg.lenders {
         let o = xbt_signer::bolt12::decode_offer(&l.offer).map_err(|e| format!("lender {node}: not a BOLT 12 offer: {e}"))?;
         l.dest = format!("ln-offer:{}", o.id_hex());
@@ -1085,6 +1100,19 @@ mod tests {
         for odd in [json!({"verdict": "allow", "status": "ODD"}), json!({"verdict": "unknown", "rule": "signer_no_answer"}), json!({})] {
             assert!(matches!(paid_of(&odd), Paid::Unknown(_)), "never taken as unpaid: {odd}");
         }
+    }
+
+    #[test]
+    fn the_earnings_come_from_one_source_and_a_payments_ledger_names_its_model() {
+        let of = |gateway: &str, ledger: bool, model: Option<&str>| {
+            Config { gateway_url: gateway.into(), payments_ledger: ledger.then(|| PathBuf::from("payments.sqlite3")), model: model.map(Into::into), ..cfg() }.check_source()
+        };
+        assert!(of("http://127.0.0.1:8402", false, None).is_ok());
+        assert!(of("", true, Some("qwen")).is_ok());
+        assert!(of("", true, None).unwrap_err().contains("needs model"));
+        assert!(of("", true, Some(" ")).unwrap_err().contains("needs model"));
+        assert!(of("", false, Some("qwen")).unwrap_err().contains("gateway_url is needed"));
+        assert!(of("http://127.0.0.1:8402", true, Some("qwen")).unwrap_err().contains("not both"));
     }
 
     #[test]

@@ -530,6 +530,9 @@ fn invite(flags: &Flags) -> Result<(), String> {
     use xbt_compute_check::payout::{http_json, load_config};
     let path = flags.value("--config").ok_or("--config FILE is needed")?;
     let cfg = load_config(std::path::Path::new(&path))?;
+    if cfg.payments_ledger.is_some() {
+        return Err("an invite takes its prices from a gateway's /services, and this config sells through pay-lightning: invites for that are not supported yet".into());
+    }
     let need = |flag: &str| flags.value(flag).ok_or(format!("{flag} is needed"));
     let status = http_json(&format!("{}/api/status", cfg.mesh_console_url.trim_end_matches('/')), None)?;
     let token = status.get("token").and_then(serde_json::Value::as_str).ok_or("your Mesh-LLM node gives no token")?.to_string();
