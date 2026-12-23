@@ -77,6 +77,26 @@ fn part_of(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!(".{name}.part"))
 }
 
+/// How long an upload may stand still before its pieces are cleared away ([`clear_stale_parts`]).
+pub const PART_STALE_S: u64 = 3600;
+
+/// Remove the pieces of uploads that stopped (a closed or reloaded page): hidden `.name.part` files in the folder's
+/// top level that nothing has written to for `older_s` seconds.
+pub fn clear_stale_parts(dir: &Path, older_s: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with('.') && name.ends_with(".part")) {
+            continue;
+        }
+        let still = std::fs::symlink_metadata(e.path()).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
+        if still.is_some_and(|d| d.as_secs() >= older_s) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// The bytes free on the disk `dir` is on; `None` where that cannot be asked.
 pub fn free_bytes(dir: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
@@ -102,6 +122,9 @@ pub fn upload_piece(dir: &Path, name: &str, offset: u64, bytes: &[u8], last: boo
         return Err(("That piece is too large.".into(), 0));
     }
     std::fs::create_dir_all(dir).map_err(|e| (format!("The folder cannot be made: {e}"), 0))?;
+    if offset == 0 {
+        clear_stale_parts(dir, PART_STALE_S);
+    }
     let part = part_of(dir, &name);
     let have = if offset == 0 { 0 } else { std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) };
     if offset != have {
@@ -435,6 +458,12 @@ mod tests {
         for bad in ["", ".hidden", "a/b", "..", "a\\b", "x\ny"] {
             assert!(upload_piece(&dir, bad, 0, b"x", true, 0).is_err() && upload_name(bad).is_none(), "{bad:?}");
         }
+        // an upload that stopped: its pieces stay while it may carry on, and are cleared once it has stood still
+        assert_eq!(upload_piece(&dir, "left.bin", 0, b"half", false, 0), Ok(4));
+        clear_stale_parts(&dir, PART_STALE_S);
+        assert!(dir.join(".left.bin.part").exists(), "a fresh upload's pieces are kept");
+        clear_stale_parts(&dir, 0);
+        assert!(!dir.join(".left.bin.part").exists() && dir.join("film.mkv").exists(), "only the stale pieces go");
         assert!(upload_piece(&dir, "big.bin", 0, b"x", true, u64::MAX).unwrap_err().0.contains("nearly full"));
         assert!(free_bytes(&dir).is_some_and(|f| f > 0));
         assert_eq!(remove_file(&dir, "film.mkv"), Ok(()));

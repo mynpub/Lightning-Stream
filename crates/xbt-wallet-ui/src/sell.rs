@@ -1446,6 +1446,7 @@ impl App {
 
     /// The owner's files: what is in the folder, a way to add more from this device, and to remove one.
     fn files_card(&self, csrf: &str, token: &str) -> String {
+        crate::files::clear_stale_parts(&self.cfg.files.dir, crate::files::PART_STALE_S);
         let files = crate::files::list(&self.cfg.files.dir);
         let mut b = String::from("<section class=\"card\" id=\"your-files\"><h2>Your files</h2>");
         if files.is_empty() {
@@ -1486,6 +1487,9 @@ impl App {
         let csrf = App::csrf_input(ctx);
         let mut b = format!("<section class=\"status {}\" aria-live=\"polite\"><p class=\"status-head\">{}</p>{}</section>",
                             status.class, esc(&status.headline), if status.next.is_empty() { String::new() } else { format!("<p>{}</p>", esc(&status.next)) });
+        // what the shop has earned, from the shop itself (its own count of what buyers were charged)
+        b.push_str(&earned_html(self.cfg.gw.health().and_then(Result::ok).filter(|(code, _)| *code == 200)
+            .and_then(|(_, body)| serde_json::from_str::<Value>(&body).ok()).as_ref()));
         // (nothing to say where the form is only shown for a kind picked: no error came with it)
         if let Some((_, e)) = sent.as_ref().filter(|(_, e)| !e.is_empty()) {
             b.push_str(&App::error_box(e));
@@ -2219,6 +2223,34 @@ fn answers(url: &str) -> bool {
 }
 
 /// The services found on this box, as suggestions for the address field and one-click fills.
+/// The Sell page's line on what the shop earned in all, from the shop's own report (`chargedMsat`, `settled`): nothing
+/// where the shop cannot be asked or has sold nothing yet.
+pub fn earned_html(health: Option<&Value>) -> String {
+    let Some(h) = health else { return String::new() };
+    let msat = h["chargedMsat"].as_str().and_then(|m| m.parse::<u64>().ok()).or(h["chargedMsat"].as_u64()).unwrap_or(0);
+    if msat < 1000 {
+        return String::new();
+    }
+    let payments = h["settled"].as_u64().unwrap_or(0);
+    format!("<section class=\"card\" id=\"earned\"><h2>Earned</h2><p>Your shop has earned <strong class=\"money\">{} sats</strong> in all{}. \
+        It is in your <a href=\"./wallet\">Wallet</a> already: you can spend it in other shops.</p></section>",
+        crate::html::group3(msat / 1000), if payments > 0 { format!(", in {payments} payment{}", if payments == 1 { "" } else { "s" }) } else { String::new() })
+}
+
+#[cfg(test)]
+mod earned_tests {
+    use serde_json::json;
+
+    #[test]
+    fn what_the_shop_earned_is_said_once_it_earned_something() {
+        assert_eq!(super::earned_html(None), "");
+        assert_eq!(super::earned_html(Some(&json!({"chargedMsat": "999", "settled": 1}))), "");
+        let h = super::earned_html(Some(&json!({"chargedMsat": "1234567890", "settled": 41})));
+        assert!(h.contains("1,234,567 sats</strong> in all, in 41 payments") && h.contains("id=\"earned\""), "{h}");
+        assert!(super::earned_html(Some(&json!({"chargedMsat": 5000, "settled": 1}))).contains("5 sats</strong> in all, in 1 payment."));
+    }
+}
+
 fn found_html(found: &[(String, String)]) -> String {
     if found.is_empty() {
         return "<p class=\"hint\">On Umbrel and StartOS this is the app's own address on the box, such as <code>http://jellyfin_server_1:8096</code>.</p>".into();
