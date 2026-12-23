@@ -98,6 +98,11 @@ wallet's spend lock, which waits for whatever the wallet is still doing, then cr
 the tool can be killed and started again at any moment, and nobody is paid twice. The lab's `mesh_pay`
 check kills it before, during and after real payments and holds each lender's node to the ledger.
 
+**Experimental: earnings from Mesh-LLM's own payments.** Instead of `gateway_url`, a config can name
+`payments_ledger`, the `payments.sqlite3` of the `pay-lightning` plugin, and must then also name `model`. It has been
+tried only on test coins, `invite` does not support it, and it needs a build of that plugin we do not ship. To lend
+or run a split today, sell through the gateway, as the rest of this page describes.
+
 What this does not do yet: the lenders must trust the operator's count. A lender can read its own
 stage from the plan and work out its share, and sees what it was paid, but it cannot see what the
 gateway earned.
