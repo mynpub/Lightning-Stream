@@ -265,6 +265,9 @@ let
     location = /_box/check {
       internal;
       auth_request off;
+      # the size limit is checked again here against the main request's Content-Length, so it must
+      # match the proxied locations' (the default 1m turned a 2 MiB file piece into a 500)
+      client_max_body_size 64m;
       # /api/session answers 204 or 401 (no redirect); an older setup page has none, so the
       # default asks an authenticated page instead: 200 with a valid session, a redirect to its
       # login without one (made a 401 below)

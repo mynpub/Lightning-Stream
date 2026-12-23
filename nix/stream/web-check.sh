@@ -85,6 +85,8 @@ expect "bad session: log in first" 401 -H 'Cookie: session=bad' $u/
 expect "valid session: the app" 200 -H 'Cookie: session=good; csrf=x; lang=en; xbtui=SID' $u/a?b=1
 grep -qx 'APP GET /a?b=1 host=127.0.0.1:18443 cookie=xbtui=SID proto=https' "$T/body" && ok "  the app's cookie only, Host kept, https" || bad "  got: $(cat "$T/body")"
 expect "POST reaches the app" 200 -X POST -d a=b -H 'Cookie: session=good; xbtui=S' $u/buy
+head -c 2097152 /dev/zero > "$T/piece"
+expect "a 2 MiB piece of a file reaches the app" 200 -X POST --data-binary "@$T/piece" -H 'Content-Type: application/octet-stream' -H 'Cookie: session=good; xbtui=S' "$u/files-upload?name=a.bin&offset=0"
 expect "GET /login: the start page" "302 $u/_box/start" -H 'Cookie: session=good' $u/login
 expect "POST /login: the app" 200 -X POST -d password=x -H 'Cookie: session=good' $u/login
 expect "start page" 200 -H 'Cookie: session=good' $u/_box/start
