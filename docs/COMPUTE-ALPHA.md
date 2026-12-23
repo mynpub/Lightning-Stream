@@ -160,6 +160,12 @@ blinded path that starts at one of its channel peers, and two things follow from
 - **If none of your channel peers is a public node, the path starts at your own node,** and only a node with
   a channel to yours can pay you. Then the operator's paying node needs a channel to yours. On mainnet, a
   lender whose one channel was a private one with a private node could be paid only by that node.
+- **The invoice has to find its way back too.** The operator's node asks yours for an invoice, and names a path for the
+  answer, which can start at one of its own peers. If your node has no way to that peer, the operator's payout says
+  `no invoice for the offer: LN node HTTP 504`, and your node's log says `no route through a connected peer`. Nothing
+  was paid and what you are owed stays owed. Connect your node to that peer (`lncli connect`; no channel is needed),
+  and the payout's next try goes through. Such a connection can be lost when a node restarts. An operator whose
+  paying node has only private peers will meet this.
 
 ### How you know you are being paid
 
