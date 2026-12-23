@@ -857,6 +857,49 @@ fn the_lease_card_asks_the_owners_approval_for_its_one_payment() {
     assert!(!bx.data.path().join("ui").join(xbt_wallet_ui::lease::FILE).exists());
 }
 
+/// Cash out: a box that sells can send what it holds to an address. The page asks the address and amount first; a
+/// quote it holds is shown whole (what arrives, the fee, what leaves) with a form the owner approves for that one
+/// invoice; a press with no approval pays nothing and drops the quote. A box that does not sell is told why not.
+#[test]
+fn cashing_out_shows_what_leaves_and_asks_the_owners_approval_for_its_one_payment() {
+    let _e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let bx = start(json!({}), true, |c| {
+        c.sell = true;
+        c.lease_shop = Some("npub1kqdrfmfg6mg52sy3ehu4vv7m3fjpa0830rhjdmvqrf09u3t3724q8cwr6a".into());
+    });
+    let mut br = logged_in(&bx);
+    let page = br.get("/cashout").body;
+    assert!(page.contains("id=\"cashout-new\"") && page.contains("See the fee") && !page.contains("data-sign=\"lease\""), "{page}");
+    // what was typed is checked before the seller is asked
+    let r = br.act("/cashout", "/cashout", &[("action", "quote"), ("address", "not an address"), ("sats", "1,000,000")]);
+    assert_eq!(r.location(), "./cashout");
+    assert!(br.flash_after(&r).contains("does not look like an XBT address"));
+    let r = br.act("/cashout", "/cashout", &[("action", "quote"), ("address", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"), ("sats", "lots")]);
+    assert!(br.flash_after(&r).contains("Type the amount in sats"));
+    let exp = xbt_wallet_ui::now() + 600;
+    let hash = "7e".repeat(32);
+    let file = bx.data.path().join("ui").join(xbt_wallet_ui::cashout::FILE);
+    std::fs::write(&file, json!({"invoice": "lnbc1notreal", "payment_hash": hash, "sats": 1000000, "fee_sats": 10000, "total_sats": 1010000,
+        "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "expires": exp, "state": "quoted"}).to_string()).unwrap();
+    let page = br.get("/cashout").body;
+    assert!(page.contains("data-sign=\"lease\"") && page.contains("action=\"./cashout\"") && page.contains(&format!("name=\"payment_hash\" value=\"{hash}\""))
+            && page.contains("name=\"max_sats\" value=\"1030200\"") && page.contains("Send 1,000,000 sats") && page.contains("<strong>1,010,000 sats</strong>")
+            && page.contains("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4") && !page.contains("See the fee"), "{page}");
+    let r = br.act("/cashout", "/cashout", &[("action", "pay"), ("signature", "")]);
+    assert_eq!(r.location(), "./cashout");
+    let said = br.flash_after(&r);
+    assert!(said.contains("Nothing was paid and nothing was sent"), "{said}");
+    assert!(!file.exists());
+    // the wallet page of a box that can cash out links to it
+    assert!(br.get("/wallet").body.contains("href=\"./cashout\">Cash out</a>"));
+    // a box that does not sell: no form, and why
+    let bx = start(json!({}), true, |_| {});
+    let mut br = logged_in(&bx);
+    let page = br.get("/cashout").body;
+    assert!(page.contains("for a box that sells") && !page.contains("See the fee"), "{page}");
+    assert!(!br.get("/wallet").body.contains("./cashout"));
+}
+
 /// The first run in the simple view is one press: the PIN form shows the starter limits, and setting the PIN signs
 /// them with it, so the owner never opens the page of rules. Rules that pay already are left as they are.
 #[test]

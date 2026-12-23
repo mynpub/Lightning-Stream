@@ -684,6 +684,7 @@ impl App {
             "/limits" => self.limits_page(&ctx),
             "/add-money" => self.add_money_page(&ctx, &req.query),
             "/receive" => self.receive_page(&ctx),
+            "/cashout" => self.cashout_page(&ctx),
             "/apps" => self.apps_page(&ctx),
             "/approvals" => self.approvals(&ctx),
             "/policy" => match req.query.get("fix").map(String::as_str) {
@@ -1266,6 +1267,7 @@ impl App {
             "/favorite" => self.favorite_post(ctx, f),
             "/limits" => self.limits_post(ctx, f),
             "/receive" => self.receive_post(ctx, f),
+            "/cashout" => self.cashout_post(ctx, f),
             "/channel-open" => back("./add-money", self.call("channel_open", json!({"peer": g("peer").to_ascii_lowercase(), "host": g("host"),
                                         "forward_txid": g("forward_txid"), "expiry": i("expiry"), "signature": sig()})),
                                     &|_| "Your connection is opening. It is ready to pay through within about an hour (a few confirmations); nothing more to do.".into()),
@@ -1533,7 +1535,8 @@ impl App {
             b.push_str("<p class=\"small\">This is what you can spend in shops right now, within your <a href=\"./limits\">limits</a>.</p></div></section>");
             b.push_str(&self.favorites_html(&self.services().unwrap_or_default()));
             // a box that sells can ask to be paid a plain amount
-            let paid = if self.can_receive() { " · <a href=\"./receive\">Get paid</a>" } else { "" };
+            let paid = format!("{}{}", if self.can_receive() { " · <a href=\"./receive\">Get paid</a>" } else { "" },
+                               if self.can_cash_out() { " · <a href=\"./cashout\">Cash out</a>" } else { "" });
             b.push_str(&format!("<p class=\"status-line\"><a class=\"button-link primary\" href=\"./browse\">Browse shops</a> · <a href=\"./add-money\">Add money</a>{paid} · \
                         <a href=\"./activity\">What you paid: Activity</a></p>"));
             return self.page("Wallet", ctx, b);

@@ -208,7 +208,7 @@ pub const SELL_HASH: Section = Section {
 };
 /// The simple view: four entries, one page each, for an owner who buys, and Sell as a fifth on a box that can
 /// sell ([`SIMPLE_SECTIONS_SELL`]). Setup and the other pages stay where they are, behind the Advanced switch.
-pub const SIMPLE_WALLET: Section = Section { label: "Wallet", tabs: &[Tab { href: "./wallet", title: "Wallet", label: "Wallet" }], also: &["Approvals", "Add money", "Get paid"], advanced: &[] };
+pub const SIMPLE_WALLET: Section = Section { label: "Wallet", tabs: &[Tab { href: "./wallet", title: "Wallet", label: "Wallet" }], also: &["Approvals", "Add money", "Get paid", "Cash out"], advanced: &[] };
 pub const SIMPLE_SHOPS: Section = Section {
     label: "Shops",
     tabs: &[Tab { href: "./browse", title: "Browse", label: "Shops" }],
