@@ -20,13 +20,13 @@ pays from, and is paid to, their own node.
 - **What changed in each version:** [`CHANGELOG.md`](CHANGELOG.md), also at
   <https://lightning-stream.com/changelog/>
 - **P2P hash (hashrate rental):** [`docs/P2P-HASH.md`](docs/P2P-HASH.md)
-- **Bugs and confusing screens:** [issues](https://github.com/AwokenLazarus/Lightning-Stream/issues)
+- **Bugs and confusing screens:** [issues](https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/issues)
 
 > **0.2.8** is the current public testing release: web apps (Jellyfin 10.11+ included), files and
 > player links, an OpenAI-compatible AI endpoint, VPN exits, and P2P hashrate rental with masked jobs
 > through the bundled Stream Gateway, solo or on Lazarus Pool. Spending limits say plainly where to
 > raise them. [What changed](CHANGELOG.md) ·
-> [releases](https://github.com/AwokenLazarus/Lightning-Stream/releases).
+> [releases](https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/releases).
 >
 > **Status.** Released for Umbrel, StartOS and Linux, and tested on XBT mainnet between our own
 > nodes with small amounts. It has had design and code reviews, not an independent audit. Use
@@ -39,7 +39,7 @@ You need a synced Knots-BLAKE2b node (a first sync takes days, and Lightning For
 961,640), Lightning Fork beside it, and a small channel on XBT Lightning.
 
 - **Umbrel:** add the community store
-  [AwokenLazarus/lightning-stream-umbrel-store](https://github.com/AwokenLazarus/lightning-stream-umbrel-store)
+  [AwokenLazarus/lightning-stream-umbrel-store](https://git.lazarus-xbt.xyz/AwokenLazarus/lightning-stream-umbrel-store)
   and install Lightning Stream. Knots-BLAKE2b and Lightning Fork come from Paul's store.
 - **StartOS:** add our registry `https://registry.lazarus-xbt.xyz` and install Lightning Stream,
   with Lightning Fork from Paul's registry; then paste Lightning Fork's connection address on the
@@ -114,7 +114,7 @@ is the guide for running the regtest labs yourself, and `reports/` holds our lat
 On Ubuntu 24.04, with git, `build-essential` and Rust stable from <https://rustup.rs>:
 
 ```bash
-git clone https://github.com/AwokenLazarus/Lightning-Stream.git && cd Lightning-Stream
+git clone https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream.git && cd Lightning-Stream
 ulimit -n 4096    # the tests open many loopback connections at once
 cargo test -j2 --workspace --locked
 cargo build --release -p xbt-signer -p xbt-wallet-mcp -p xbt-wallet-ui

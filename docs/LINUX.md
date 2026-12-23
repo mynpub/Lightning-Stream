@@ -59,7 +59,7 @@ ports, and the selling port once you set up a shop.
 ## Install
 
 ```bash
-git clone https://github.com/AwokenLazarus/Lightning-Stream.git
+git clone https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream.git
 cd Lightning-Stream
 packaging/linux/install.sh
 ```
@@ -162,7 +162,7 @@ If a payment can't find a route:
 - Check that the channel is **active** and that your side holds more than about 1,000 sats.
 - Wait ten minutes after the channel opens, then try again.
 - Open a second channel to a different well-connected node, or straight to the shop's node.
-- Still stuck? Open an issue at https://github.com/AwokenLazarus/Lightning-Stream/issues and include
+- Still stuck? Open an issue at https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/issues and include
   your node's public key.
 
 ## AI for your programs
