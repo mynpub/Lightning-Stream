@@ -119,7 +119,7 @@ class Cashouts:
         if isinstance(sats, bool) or not isinstance(sats, int):
             raise Refused(400, "sats", "sats must be a whole number")
         if not self.min_sats <= sats <= self.max_sats:
-            raise Refused(400, "sats", "one cash-out is from %d to %d sats" % (self.min_sats, self.max_sats))
+            raise Refused(400, "sats", "one cash-out is from {:,} to {:,} sats".format(self.min_sats, self.max_sats))
         with self.lock:
             now = self.now()
             if sum(1 for r in self.rows if r["state"] == "waiting") >= MAX_OPEN_QUOTES:

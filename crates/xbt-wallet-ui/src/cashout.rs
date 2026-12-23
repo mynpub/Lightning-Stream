@@ -27,6 +27,27 @@ const SHOWN_SENT_S: i64 = 7 * 86_400;
 const FEE_SHARE_MOST: i64 = 20;
 const FEE_FLOOR_MOST: i64 = 10_000;
 
+/// How long the seller's terms are kept before they are asked for again.
+const TERMS_KEPT_S: i64 = 3_600;
+static TERMS: std::sync::Mutex<Option<(i64, Value)>> = std::sync::Mutex::new(None);
+
+/// The seller's terms in words, for the form: the range of one cash-out and the fee. Nothing where they make no sense.
+pub fn terms_words(t: &Value) -> String {
+    let n = |k: &str| t[k].as_i64().unwrap_or(0);
+    let (min, max, ppm, least) = (n("min_sats"), n("max_sats"), n("fee_ppm"), n("fee_min_sats"));
+    if min < 1 || max < min || !(0..=50_000).contains(&ppm) || least < 0 {
+        return String::new();
+    }
+    let share = if ppm % 10_000 == 0 { format!("{}%", ppm / 10_000) } else { format!("{}%", ppm as f64 / 10_000.0) };
+    format!("From {} to {} sats at a time. The fee is {share} of the amount, and at least {} sats.", sats(min), sats(max), sats(least))
+}
+
+/// Why `amount` cannot be cashed out under the terms `t`, in words; `None` when it can (or the terms are not known).
+pub fn outside_terms(t: &Value, amount: i64) -> Option<String> {
+    let (min, max) = (t["min_sats"].as_i64()?, t["max_sats"].as_i64()?);
+    (min >= 1 && max >= min && !(min..=max).contains(&amount)).then(|| format!("One cash-out is from {} to {} sats: type an amount in that range.", sats(min), sats(max)))
+}
+
 fn sats(n: i64) -> String {
     crate::html::group3(n.max(0) as u64)
 }
@@ -65,7 +86,7 @@ pub fn quote_of(v: &Value, address: &str, amount: i64, now: i64) -> Result<Value
 
 /// The page's body. `can_send`: about what the box can pay now. `kept`: the cash-out in hand. `pay_form`: the form
 /// the owner approves it with, for one that is `quoted`.
-pub fn page_html(csrf: &str, can_send: Option<i64>, kept: Option<&Value>, pay_form: &str) -> String {
+pub fn page_html(csrf: &str, can_send: Option<i64>, kept: Option<&Value>, pay_form: &str, terms: &str) -> String {
     let form = |action: &str, button: &str, class: &str| format!("<form method=\"post\" action=\"./cashout\" class=\"inline\">{csrf}\
         <input type=\"hidden\" name=\"action\" value=\"{action}\"><button{class}>{}</button></form>", esc(button));
     let n = |k: &str| kept.and_then(|l| l[k].as_i64()).unwrap_or(0);
@@ -100,12 +121,12 @@ pub fn page_html(csrf: &str, can_send: Option<i64>, kept: Option<&Value>, pay_fo
             <h2>{}</h2>{}\
             <label>Address to send to <input name=\"address\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" required placeholder=\"bc1q…\"></label>\
             <label>Amount in sats <input name=\"sats\" inputmode=\"numeric\" autocomplete=\"off\" required placeholder=\"1,000,000\"></label>\
-            <button>See the fee</button><p class=\"small\">Nothing is sent until you have seen the fee and approved it.</p></form>",
+            <button>See the fee</button><p class=\"small\">{} Nothing is sent until you have seen the fee and approved it.</p></form>",
             if state == Some("paid") { "Cash out again" } else { "Cash out" },
             match can_send {
                 Some(c) => format!("<p>This box can send about <strong class=\"money\">{} sats</strong> now. The fee comes on top of the amount you type.</p>", sats(c)),
                 None => String::new(),
-            }));
+            }, esc(terms)));
     }
     b
 }
@@ -142,6 +163,22 @@ impl App {
         }
     }
 
+    /// The seller's terms, asked at most once an hour; `Null` while they cannot be asked.
+    fn cashout_terms(&self) -> Value {
+        let now = crate::now();
+        if let Some((ts, t)) = TERMS.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|(ts, _)| ts + TERMS_KEPT_S > now) {
+            let _ = ts;
+            return t.clone();
+        }
+        match self.lease_ask("GET", "/cashout/terms", None) {
+            Ok(t) => {
+                *TERMS.lock().unwrap_or_else(|p| p.into_inner()) = Some((now, t.clone()));
+                t
+            }
+            Err(_) => Value::Null,
+        }
+    }
+
     /// The seller's word on a cash-out's payment: its state, and the transaction once there is one.
     fn cashout_status(&self, hash: &str) -> Result<Value, String> {
         self.lease_ask("GET", &format!("/cashout/status?hash={hash}"), None)
@@ -162,7 +199,8 @@ impl App {
                 &[("action", "pay".to_string()), ("payment_hash", hash.clone()), ("max_sats", max.to_string()), ("expiry", exp.to_string())], "",
                 &format!("Send {} sats", sats(l["sats"].as_i64().unwrap_or(0))), crate::app::Ext::Bytes(crate::msg::lease(&hash, max, exp)))
         }).unwrap_or_default();
-        self.page("Cash out", ctx, page_html(&App::csrf_input(ctx), can_send, kept.as_ref(), &pay_form))
+        let terms = if matches!(kept.as_ref().and_then(|l| l["state"].as_str()), Some("quoted" | "approve" | "paying")) { String::new() } else { terms_words(&self.cashout_terms()) };
+        self.page("Cash out", ctx, page_html(&App::csrf_input(ctx), can_send, kept.as_ref(), &pay_form, &terms))
     }
 
     /// `POST /cashout`: ask the fee, pay, look at a payment on its way, or drop the offer.
@@ -177,7 +215,16 @@ impl App {
                 let address = typed_address(f.get("address").map(String::as_str).unwrap_or(""))
                     .ok_or("That does not look like an XBT address. It starts with bc1 (or 1 or 3): copy it whole from where the coins should go.")?;
                 let n = f.get("sats").and_then(|v| crate::receive::typed_sats(v)).ok_or("Type the amount in sats, as a whole number.")? as i64;
-                let q = quote_of(&self.lease_ask("POST", "/cashout/quote", Some(json!({"address": address, "sats": n})))?, &address, n, crate::now())?;
+                if let Some(why) = outside_terms(&self.cashout_terms(), n) {
+                    return Err(why);
+                }
+                // the seller's refusal is about this cash-out (too much for today, an address its node will not send to)
+                let said = self.lease_ask("POST", "/cashout/quote", Some(json!({"address": address, "sats": n})))
+                    .map_err(|e| match e.strip_prefix("The seller said no: ") {
+                        Some(why) => format!("That cannot be cashed out just now: {why}."),
+                        None => e.replace("The seller of room", "The cash-out service"),
+                    })?;
+                let q = quote_of(&said, &address, n, crate::now())?;
                 self.cashout_keep(Some(&q))?;
                 Ok((true, format!("The fee is {} sats. Nothing is sent until you say so.", sats(q["fee_sats"].as_i64().unwrap_or(0)))))
             })(),
@@ -274,22 +321,33 @@ mod tests {
     }
 
     #[test]
+    fn the_sellers_terms_are_said_up_front_and_an_amount_outside_them_is_stopped_here() {
+        let t = json!({"fee_ppm": 10_000, "fee_min_sats": 2_000, "min_sats": 20_000, "max_sats": 10_000_000});
+        assert_eq!(terms_words(&t), "From 20,000 to 10,000,000 sats at a time. The fee is 1% of the amount, and at least 2,000 sats.");
+        assert!(terms_words(&json!({"fee_ppm": 2_500, "fee_min_sats": 0, "min_sats": 1, "max_sats": 5})).contains("0.25%"));
+        assert_eq!((terms_words(&Value::Null), terms_words(&json!({"fee_ppm": 900_000, "min_sats": 1, "max_sats": 5}))), (String::new(), String::new()));
+        assert_eq!(outside_terms(&t, 1_000).unwrap(), "One cash-out is from 20,000 to 10,000,000 sats: type an amount in that range.");
+        assert!(outside_terms(&t, 10_000_001).is_some() && outside_terms(&t, 20_000).is_none() && outside_terms(&Value::Null, 5).is_none());
+    }
+
+    #[test]
     fn the_page_says_what_leaves_before_it_asks_and_never_offers_to_pay_twice() {
-        let none = page_html("", Some(3_000_000), None, "");
+        let none = page_html("", Some(3_000_000), None, "", "From 20,000 to 10,000,000 sats at a time.");
+        assert!(none.contains("From 20,000 to 10,000,000 sats at a time. Nothing is sent until"), "{none}");
         assert!(none.contains("about <strong class=\"money\">3,000,000 sats</strong>") && none.contains("See the fee") && !none.contains("value=\"pay\""), "{none}");
         let quoted = json!({"state": "quoted", "sats": 1_000_000, "fee_sats": 10_000, "total_sats": 1_010_000, "address": "bc1q<x>"});
-        let c = page_html("", None, Some(&quoted), "<form id=\"pay-form\"></form>");
+        let c = page_html("", None, Some(&quoted), "<form id=\"pay-form\"></form>", "");
         assert!(c.contains("<dd>1,000,000 sats</dd>") && c.contains("<dd>10,000 sats</dd>") && c.contains("<strong>1,010,000 sats</strong>") && c.contains("id=\"pay-form\""), "{c}");
         assert!(c.contains("bc1q&lt;x&gt;") && !c.contains("See the fee") && c.contains("cannot be brought back"), "{c}");
         for state in ["approve", "paying"] {
-            let c = page_html("", None, Some(&json!({"state": state, "sats": 5, "total_sats": 7})), "<form id=\"pay-form\"></form>");
+            let c = page_html("", None, Some(&json!({"state": state, "sats": 5, "total_sats": 7})), "<form id=\"pay-form\"></form>", "");
             assert!(!c.contains("pay-form") && !c.contains("See the fee"), "{state}: {c}");
         }
         let sent = json!({"state": "paid", "sats": 1_000_000, "total_sats": 1_010_000, "address": ADDR, "txid": "cd".repeat(32)});
-        let c = page_html("", None, Some(&sent), "");
+        let c = page_html("", None, Some(&sent), "", "");
         assert!(c.contains("id=\"cashout-sent\"") && c.contains(&"cd".repeat(32)) && c.contains("Cash out again"), "{c}");
         // a transaction id that is not one is never shown
         let odd = json!({"state": "paid", "sats": 1, "total_sats": 2, "address": ADDR, "txid": "<b>"});
-        assert!(!page_html("", None, Some(&odd), "").contains("<b>"));
+        assert!(!page_html("", None, Some(&odd), "", "").contains("<b>"));
     }
 }
