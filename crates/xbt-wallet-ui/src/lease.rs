@@ -145,7 +145,7 @@ impl App {
     }
 
     /// One free page of the lease shop, asked through the signer: its JSON, or the seller's reason in words.
-    fn lease_ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    pub(crate) fn lease_ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         let origin = self.lease_origin().ok_or("No seller of room is set on this box.")?;
         let mut p = json!({"url": format!("{origin}{path}"), "method": method, "max_sats": 0});
         if let Some(b) = body {
