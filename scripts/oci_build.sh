@@ -191,7 +191,7 @@ if want xbt-vpn; then
   done
 fi
 
-SRC=https://github.com/AwokenLazarus/Lightning-Stream
+SRC=https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream
 LABELS=(--label "org.opencontainers.image.source=$SRC" --label "org.opencontainers.image.revision=$REV$DIRTY"
         --label "org.opencontainers.image.version=$VERSION")
 # the same on the multi-platform index (a registry's package page reads the index's annotations), and no

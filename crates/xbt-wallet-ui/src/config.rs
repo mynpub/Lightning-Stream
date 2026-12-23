@@ -332,7 +332,7 @@ impl Default for StreamGwSetup {
 }
 
 /// The guide a renter is sent to about gateways.
-pub const DATUM_GUIDE: &str = "https://github.com/AwokenLazarus/Lightning-Stream/blob/main/docs/P2P-HASH-TRY-IT.md#your-gateway";
+pub const DATUM_GUIDE: &str = "https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/src/branch/main/docs/P2P-HASH-TRY-IT.md#your-gateway";
 
 fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())

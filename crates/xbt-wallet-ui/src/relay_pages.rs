@@ -8,7 +8,7 @@ use crate::server::Resp;
 use xbt_nostr::relays::{self, Offer};
 
 /// Where the setup guide lives.
-pub const GUIDE: &str = "https://github.com/AwokenLazarus/Lightning-Stream/blob/main/docs/RUN-A-RELAY.md";
+pub const GUIDE: &str = "https://git.lazarus-xbt.xyz/AwokenLazarus/Lightning-Stream/src/branch/main/docs/RUN-A-RELAY.md";
 
 impl App {
     pub(crate) fn relays_page(&self, ctx: &Ctx, q: &HashMap<String, String>) -> Resp {
