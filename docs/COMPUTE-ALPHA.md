@@ -145,6 +145,10 @@ starts yours with that turned off (`MESH_LLM_ANALYTICS=0` and `DO_NOT_TRACK=1`).
 `lend` also has it not ask after new versions: `mesh-llm update` would replace this build with another.
 And it turns speculative decoding off in that Mesh-LLM's settings: see below for why.
 
+**Automatic updates can stop it.** If you run `lend` as a service, Ubuntu's daily updates may restart it in the middle
+of an answer. It keeps its identity and its offer in its directory, so it joins again as the same machine and what you
+are owed still counts, but the split does without you meanwhile.
+
 ### Being reachable
 
 The operator's node has to reach yours to pay you. A node that announces no address is reached through a
