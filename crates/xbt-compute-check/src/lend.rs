@@ -290,6 +290,39 @@ impl Watch {
     }
 }
 
+/// The shared libraries `ldd` could not find for a file of the build, less those the build brings itself.
+pub fn missing_libraries(ldd_out: &str, in_build: &std::collections::BTreeSet<String>) -> Vec<String> {
+    ldd_out.lines().filter_map(|l| l.trim().strip_suffix("=> not found")).map(|n| n.trim().to_string()).filter(|n| !in_build.contains(n)).collect()
+}
+
+/// Says what this machine lacks to run the unpacked build, before anything big is fetched or started: a fresh
+/// Ubuntu has no libgomp, and Mesh-LLM then ends as it starts. With no `ldd` to ask, nothing is refused.
+pub fn libraries_present(build: &Path, bin: &Path) -> Result<(), String> {
+    let (mut dirs, mut libs, mut names) = (vec![build.to_path_buf()], vec![bin.to_path_buf()], std::collections::BTreeSet::new());
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?.flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(path);
+            } else if name.ends_with(".so") || name.contains(".so.") {
+                names.insert(name);
+                libs.push(path);
+            }
+        }
+    }
+    let mut missing = std::collections::BTreeSet::new();
+    for lib in libs {
+        let Ok(out) = std::process::Command::new("ldd").arg(&lib).env("LC_ALL", "C").output() else { return Ok(()) };
+        missing.extend(missing_libraries(&String::from_utf8_lossy(&out.stdout), &names));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let hint = if missing.contains("libgomp.so.1") { ". On Ubuntu or Debian: sudo apt install libgomp1" } else { "" };
+    let list = missing.into_iter().collect::<Vec<_>>().join(", ");
+    Err(format!("this machine lacks what Mesh-LLM needs to run: {list}{hint}. Install it and run this again: what was fetched is kept"))
+}
+
 /// Whether its Mesh-LLM may start now: at once the first time, and else only once it has been gone long enough
 /// for the coordinator to plan it in anew.
 pub fn may_rejoin(mesh_seen_ts: f64, now: f64, wait_s: u64) -> bool {
@@ -1083,5 +1116,13 @@ mod tests {
         assert!(note.contains("--new-offer"), "{note}");
         assert_eq!(offer_note(&an_offer(true)), None);
         assert_eq!(offer_note("lno1notanoffer"), None, "what cannot be read is the node's to say");
+    }
+
+    #[test]
+    fn a_library_the_machine_lacks_is_named_and_the_builds_own_are_not() {
+        let out = "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibggml.so.1 => not found\n\tlibgomp.so.1 => not found\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f)\n";
+        let own = std::collections::BTreeSet::from(["libggml.so.1".to_string()]);
+        assert_eq!(missing_libraries(out, &own), ["libgomp.so.1"]);
+        assert!(missing_libraries("\tnot a dynamic executable\n", &own).is_empty());
     }
 }

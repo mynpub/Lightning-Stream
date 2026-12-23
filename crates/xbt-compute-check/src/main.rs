@@ -283,7 +283,7 @@ fn read_count(console: &str, me: &str, watch: &mut xbt_compute_check::lend::Watc
 }
 
 fn lend(flags: &Flags) -> Result<(), String> {
-    use xbt_compute_check::lend::{build_allowed, decide, fetch_checked, floor_msat, load_offers, load_watch, matches, may_rejoin, mesh_args, node_id_of_token, offer_note, offers_after, save_offers, terms_text, Action, Card, Invite, SavedOffer, Stop, WatchWriter, REJOIN_WAIT_S};
+    use xbt_compute_check::lend::{build_allowed, decide, fetch_checked, floor_msat, libraries_present, load_offers, load_watch, matches, may_rejoin, mesh_args, node_id_of_token, offer_note, offers_after, save_offers, terms_text, Action, Card, Invite, SavedOffer, Stop, WatchWriter, REJOIN_WAIT_S};
     use xbt_compute_check::meter::Work;
     use xbt_compute_check::payout::http_json;
     use xbt_gateway::node::{InvoiceState, LndRest, Node};
@@ -369,6 +369,7 @@ fn lend(flags: &Flags) -> Result<(), String> {
         }
     }
     let bin = [unpacked.join("mesh-llm"), unpacked.join("mesh-bundle/mesh-llm")].into_iter().find(|p| p.is_file()).ok_or("the build holds no mesh-llm")?;
+    libraries_present(&unpacked, &bin)?;
     if model_path.is_none() && fetch_checked(&invite.model, &model_at)? {
         println!("Fetched the model: {} bytes, sha256 checked.", invite.model.bytes);
     }
@@ -412,6 +413,9 @@ fn lend(flags: &Flags) -> Result<(), String> {
                 mesh.start()?;
                 watch.mesh_seen_ts = clock;
             } else {
+                if me.is_none() {
+                    notes.push(format!("Mesh-LLM ended before it joined the split. Why is at the end of {}", mesh.log.display()));
+                }
                 notes.push(format!("waiting to join again, so that the split plans this machine in anew: {:.0} s", watch.mesh_seen_ts + rejoin_wait as f64 - clock));
             }
         }

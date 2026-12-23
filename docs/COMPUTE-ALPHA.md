@@ -116,6 +116,9 @@ stream-compute-check lend --invite invite.json \
   --node-rest https://your-node:8080 --node-macaroon invoices.macaroon --node-cert tls.cert
 ```
 
+Mesh-LLM needs the OpenMP library, which a fresh Ubuntu or Debian does not have: `sudo apt install libgomp1`.
+`lend` says so, before it fetches the model, if anything is missing.
+
 It shows the terms, the downloads and what it will run, and asks first. Then it:
 
 1. fetches the Mesh-LLM build and the model, each checked by sha256. It notes each file it found right
