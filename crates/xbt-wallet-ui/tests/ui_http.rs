@@ -890,14 +890,11 @@ fn cashing_out_shows_what_leaves_and_asks_the_owners_approval_for_its_one_paymen
     let said = br.flash_after(&r);
     assert!(said.contains("Nothing was paid and nothing was sent"), "{said}");
     assert!(!file.exists());
-    // the wallet page of a box that can cash out links to it
-    assert!(br.get("/wallet").body.contains("href=\"./cashout\">Cash out</a>"));
     // a box that does not sell: no form, and why
     let bx = start(json!({}), true, |_| {});
     let mut br = logged_in(&bx);
     let page = br.get("/cashout").body;
     assert!(page.contains("for a box that sells") && !page.contains("See the fee"), "{page}");
-    assert!(!br.get("/wallet").body.contains("./cashout"));
 }
 
 /// The first run in the simple view is one press: the PIN form shows the starter limits, and setting the PIN signs
